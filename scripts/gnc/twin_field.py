@@ -143,6 +143,33 @@ def cmd_pairs(args) -> None:
         sys.exit("no usable pairs")
 
 
+def ants_syn(fixed: Path, moving: Path, prefix: Path, log: Path, threads: int,
+             transform: str = SYN_TRANSFORM) -> Path:
+    """moving -> fixed with the fixed settings above (``transform`` overridable for diagnostics only)."""
+    warp = Path(f"{prefix}0Warp.nii.gz")
+    if warp.exists():
+        return warp
+    env = dict(os.environ, ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=str(threads))
+    cmd = ["antsRegistration", "-d", "3", "--float", "0", "-v", "1",
+           "-o", f"[{prefix},{prefix}Warped.nii.gz]", "-n", "Linear", "-w", "[0.005,0.995]",
+           "-u", "0", "-t", transform,
+           "-m", f"CC[{fixed},{moving},1,{SYN_METRIC_RADIUS}]",
+           "-c", SYN_CONVERGENCE, "-f", SYN_SHRINK, "-s", SYN_SMOOTH]
+    with log.open("a") as fh:
+        fh.write("$ " + " ".join(cmd) + "\n")
+        fh.flush()
+        res = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env)
+    if res.returncode:
+        sys.exit(f"antsRegistration failed for {moving.name} -> {fixed.name}; see {log}")
+    return warp
+
+
+def read_warp(warp: Path) -> tuple[np.ndarray, np.ndarray]:
+    """ANTs writes the displacement as a 5D (x, y, z, 1, 3) vector image in ITK's LPS frame."""
+    w = nib.load(warp)
+    return np.asarray(w.dataobj, dtype=np.float32).reshape(w.shape[:3] + (3,)), w.affine
+
+
 def _register_one(out: Path, pair: dict, threads: int) -> str:
     nii = out / "nifti"
     pdir = out / pair["name"]
@@ -153,24 +180,9 @@ def _register_one(out: Path, pair: dict, threads: int) -> str:
     if not mask.exists():
         _run([*SYNTHSTRIP, "-i", str(fixed), "-m", str(mask)], log)
     prefix = pdir / "nd2dis3d_"
-    warp = Path(f"{prefix}0Warp.nii.gz")
-    env = dict(os.environ, ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=str(threads))
-    if not warp.exists():
-        cmd = ["antsRegistration", "-d", "3", "--float", "0", "-v", "1",
-               "-o", f"[{prefix},{prefix}Warped.nii.gz]", "-n", "Linear", "-w", "[0.005,0.995]",
-               "-u", "0", "-t", SYN_TRANSFORM,
-               "-m", f"CC[{fixed},{moving},1,{SYN_METRIC_RADIUS}]",
-               "-c", SYN_CONVERGENCE, "-f", SYN_SHRINK, "-s", SYN_SMOOTH]
-        with log.open("a") as fh:
-            fh.write("$ " + " ".join(cmd) + "\n")
-            fh.flush()
-            res = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env)
-        if res.returncode:
-            sys.exit(f"{pair['name']}: antsRegistration failed; see {log}")
-    # ANTs writes the displacement as a 5D (x, y, z, 1, 3) vector image in ITK's LPS frame.
-    w = nib.load(warp)
-    field = np.asarray(w.dataobj, dtype=np.float32).reshape(w.shape[:3] + (3,))
-    nib.save(nib.Nifti1Image(field, w.affine), pdir / "field.nii.gz")
+    warp = ants_syn(fixed, moving, prefix, log, threads)
+    field, w_affine = read_warp(warp)
+    nib.save(nib.Nifti1Image(field, w_affine), pdir / "field.nii.gz")
     # Sanity: how well the warp makes ND match DIS3D, before and after, inside the brain.
     m = np.asarray(nib.load(mask).dataobj) > 0
     f = np.asarray(nib.load(fixed).dataobj, dtype=np.float64)[m]
