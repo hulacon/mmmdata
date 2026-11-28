@@ -230,7 +230,7 @@ def cmd_fov(args) -> None:
                "shape": list(img.shape[:3]), "affine": img.affine.tolist(),
                "bbox_extent_mm": (np.abs(img.affine[:3, :3]) @ np.array(img.shape[:3])).round(1).tolist()}
         (pdir / "fov.json").write_text(json.dumps(rec, indent=2))
-        print(f"{pdir.name}: {series.name} (Δseries {num - t1_num:+d}), bbox {rec["bbox_extent_mm"]} mm")
+        print(f"{pdir.name}: {series.name} (Δseries {num - t1_num:+d}), bbox {rec['bbox_extent_mm']} mm")
 
 
 # ---------------------------------------------------------------------------
