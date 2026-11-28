@@ -420,7 +420,7 @@ def cmd_fit(args) -> None:
         row = {"placements": [f["placement"] for f in fs], "fit_scale_pct": fit_pct.tolist(),
                "observed_scale_pct": obs_pct.tolist(), "bbr_scale_pct": bbr}
         if bbr is None:
-            row["pass"] = None  # no BBR (sub-08: calibration only, never preprocessed)
+            row["pass"] = None  # no BBR output for this subject (never preprocessed): leg 4 not scored
         else:
             ok = []
             for ax in (0, 2):  # L-R and S-I; A-P excluded (SDC-constrained)
