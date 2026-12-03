@@ -7,7 +7,11 @@ or at a directory that contains either of them.
 
 Two uses
 --------
-* **A copy for collaborators** needs checks, not transforms: no face in any
+* **A copy for collaborators** is the share tree that ``scripts/share_tree.py``
+  builds (``release.share``: an allowlisted hard-link copy set by ``[share]``
+  in config/base.toml, synced in place and served by Globus). It needs
+  checks, not transforms: no participant free-recall transcript
+  (``share_tree.py check``), no face in any
   anatomical volume, raw or derived (``release_export.py faces <copy>``,
   also ``scripts/deface_anat.py audit --root <copy>``; exit 0 when every
   volume's face region is empty), and no recordings of participants' voices
