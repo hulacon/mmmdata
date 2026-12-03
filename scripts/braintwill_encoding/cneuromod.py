@@ -16,9 +16,13 @@ Register ``friends``:
   groups     the episode (``s01e04`` for ``s01e04a`` ... ``s01e04d``): halves of one episode
              never sit on both sides of a fold.
   columns    the 91,282 grayordinates of the run's CIFTI (fsLR 32k cortex + subcortex).
-  features   per-segment tables on the 0.5 s grid (``<features>/<task>/<model>.csv``, keyed
-             by ``time``), one band per ``--bands name=regex`` in order; FIR delays, the α grid
-             and the band-weight search are ``harness.film_spec``'s.
+  features   per-segment tables on the 0.5 s grid (every ``<work>/features/<task>/*.csv``,
+             keyed by ``time``), one band per ``--bands name=regex`` in order. FIR delays are
+             the films'; the α grid, band-weight search and solver are the rescue spaces'
+             (``harness.model_spec`` with per-group sums), so an add-one read here is the films'
+             read on other brains.
+  timing     video time ``t = v * TR - offset``; ``OFFSET_S`` is the register's default.
+  rows kept  ``SCORED_SEGMENTS`` segments per subject by default (the first N of the pool).
 
 Segments come from the CNeuroMod manifest (``--manifest``; role ``dev`` by default), limited
 to those every listed subject has. ``select`` splits them once, seeded and stratified by season,
@@ -37,14 +41,22 @@ Verbs:
             circular-shift null and BH q < Q
   onset     the timing scan: an HRF-convolved regressor at whole-TR shifts, per-column r
   plan / score   as ``nsd.py``
+  rois      HCP-MMP1's 22 sections on the register's grayordinates, from the fsLR 32k
+            ``dlabel`` (area names mapped through the staged area table) -> ``<work>/rois.tsv``
+  read      ``rescue.py``'s rule (its own functions and ``RULE``) on this register: per
+            subject and section, the add-one ΔR² of each member over a base, inside the ISC
+            mask -> ``rescue_<block>_friends.{json,csv}``
 
 Usage:
     python cneuromod.py timing --manifest M --root R --media V --out timing.tsv
     python cneuromod.py select --manifest M --root R --media V --work W --n-mask 8 --seed 0
     python cneuromod.py clean  --manifest M --root R --media V --work W --sub 01 [--tasks a,b | --set mask]
     python cneuromod.py isc    --manifest M --root R --media V --work W
-    python cneuromod.py score  --manifest M --root R --media V --work W --sub 01 --n-segments 16 \\
+    python cneuromod.py score  --manifest M --root R --media V --work W --sub 01 \\
         --bands loudness='^loudness_',spectral='^spectral_' --cache C
+    python cneuromod.py rois   --manifest M --root R --media V --work W --dlabel <HCP-MMP1 32k_fs_LR dlabel>
+    python cneuromod.py read   --manifest M --root R --media V --work W --block A \\
+        --base base='^pspace_A_' --member m1='^m1_' --member m2='^m2_' --cache C --out <dir>
 """
 
 from __future__ import annotations
@@ -73,6 +85,16 @@ REGISTER = "friends"
 DATASET = "friends.fmriprep"
 TR = 1.49  # CNeuroMod's functional TR (every friends run)
 DEFAULT_REGIME = "reference"  # functional_space/clean_timeseries.py's default
+#: Video time 0 relative to the first saved volume's start (``--offset-s``): the video starts one
+#: TR before it. Run lengths do not pin this (the scan's end varies by more than a TR), so it was
+#: fixed on the BOLD: an onset-shift scan of an HRF-convolved loudness regressor, with an HRF-free
+#: FIR beside it.
+OFFSET_S = -TR
+#: Segments scored per subject (the first N of the scored order): the largest count whose two-band
+#: rescue fit fits one 80 GB GPU. Grouped 5 x 5 CV needs at least 7 episodes.
+SCORED_SEGMENTS = 24
+#: HCP-MMP1 area -> section table (names only, so its fsaverage grid does not matter).
+AREA_TABLE = Path("tpl-fsaverage") / "anat" / "tpl-fsaverage_den-41k_atlas-HCPMMP1_dseg.tsv"
 BOLD_KIND = "bold.dtseries.nii"
 CONF_KIND = "timeseries.tsv"
 
@@ -522,6 +544,143 @@ def cmd_score(a) -> None:
     print(f"wrote {dest}\n{json.dumps({'rows': int(x.shape[0]), 'seconds': seconds, 'gpu_peak_gib': peak, **result.summary})}")
 
 
+# ---------------------------------------------------------------------------
+# rois: HCP-MMP1 sections on the register's grayordinates
+
+def grayordinate_sections(dlabel: Path, bold: Path, area_table: Path) -> pd.DataFrame:
+    """One row per grayordinate of ``bold``'s CIFTI: its HCP-MMP1 area and 22-section name
+    (``""`` off cortex and on the medial wall). Matched by (structure, vertex), so the
+    dlabel's own grayordinate order does not matter; every area of the table must appear."""
+    import nibabel as nib
+
+    ref = nib.load(str(bold)).header.get_axis(1)
+    img = nib.load(str(dlabel))
+    lax, table = img.header.get_axis(1), img.header.get_axis(0).label[0]
+    keys = np.asarray(img.get_fdata(dtype=np.float32)[0]).astype(int)
+    for st in ("CIFTI_STRUCTURE_CORTEX_LEFT", "CIFTI_STRUCTURE_CORTEX_RIGHT"):
+        if lax.nvertices.get(st) != ref.nvertices.get(st):
+            raise ValueError(f"{dlabel}: {st} has {lax.nvertices.get(st)} vertices, the BOLD "
+                             f"{ref.nvertices.get(st)}")
+    area_of = {(st, int(v)): table[k][0] for st, v, k in zip(lax.name, lax.vertex, keys) if v >= 0}
+    areas = pd.read_csv(area_table, sep="\t")
+    section_of = dict(zip(areas["name"], areas["section"]))
+    rows = []
+    for i, (st, v) in enumerate(zip(ref.name, ref.vertex)):
+        a = area_of.get((st, int(v)), "") if v >= 0 else ""
+        rows.append({"column": i, "structure": st.removeprefix("CIFTI_STRUCTURE_"), "vertex": int(v),
+                     "area": a, "section": section_of.get(a, "")})
+    out = pd.DataFrame(rows)
+    named = {a for a in area_of.values() if a and a != "???"}
+    unknown = sorted(named - set(section_of))
+    if unknown:
+        raise ValueError(f"{dlabel}: {len(unknown)} labels are not HCP-MMP1 areas, e.g. {unknown[:3]}")
+    missing = sorted(set(section_of) - set(out["area"]))
+    if missing:
+        raise ValueError(f"{len(missing)} HCP-MMP1 areas cover no grayordinate, e.g. {missing[:3]}")
+    return out
+
+
+def cmd_rois(a) -> None:
+    import cha
+
+    bold = Path(a.root) / runs(a.manifest, a.role).iloc[0]["bold"]
+    area_table = Path(a.area_table) if a.area_table else cha.Paths().atlases / AREA_TABLE
+    out = grayordinate_sections(Path(a.dlabel), bold, area_table)
+    dest = Path(a.work) / "rois.tsv"
+    out.to_csv(dest, sep="\t", index=False)
+    per = out[out["section"] != ""].groupby("section").size()
+    side = {"register": REGISTER, "family": "familyD (HCP-MMP1 22 sections, hemispheres pooled)",
+            "dlabel": {"path": str(Path(a.dlabel).resolve()), "sha256": file_sha256(Path(a.dlabel))},
+            "area_table": {"path": str(area_table), "sha256": file_sha256(area_table)},
+            "reference_bold": str(bold), "columns": len(out), "sectioned": int(per.sum()),
+            "sections": {k: int(v) for k, v in per.items()}}
+    dest.with_suffix(".json").write_text(json.dumps(side, indent=1))
+    print(json.dumps(side, indent=1))
+
+
+def file_sha256(path: Path) -> str:
+    d = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            d.update(block)
+    return d.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# read: rescue.py's rule on this register
+
+def _scored(a, cache, sub: str, bands: str):
+    """The cached score of ``bands`` for ``sub``, keyed exactly as ``score`` keys it."""
+    req = Request(argparse.Namespace(**{**vars(a), "sub": sub, "bands": bands}))
+    got = cache.get(req.key)
+    if got is None:
+        raise SystemExit(f"sub-{sub.removeprefix('sub-')} --bands {bands} is not scored: {cache.path(req.key)}; "
+                         f"run cneuromod.py score with these --bands (same segments, offset and folds)")
+    if got.groups is None:
+        raise SystemExit(f"{cache.path(req.key)} has no per-group sums")
+    return req.key, got
+
+
+def cmd_read(a) -> None:
+    import rescue as rs
+    from braintwill.encoding import resampled_r2
+
+    rule = rs.RULE
+    base_bands = dict(part.split("=", 1) for part in a.base.split(","))
+    members = dict(m.split("=", 1) for m in a.member)
+    clash = sorted(set(members) & set(base_bands))
+    if clash:
+        raise SystemExit(f"member names collide with base bands: {clash}")
+    rois_t = pd.read_csv(a.rois or Path(a.work) / "rois.tsv", sep="\t", keep_default_na=False)
+    labels = rois_t["section"].to_numpy(object)
+    with np.load(Path(a.work) / "isc.npz") as z:
+        mask = z["mask"]
+    if labels.size != mask.size:
+        raise RuntimeError(f"ROI table has {labels.size} columns, the ISC mask {mask.size}")
+    cache = ScoreCache(a.cache)
+    subs = [f"sub-{s.removeprefix('sub-')}" for s in (a.subs.split(",") if a.subs else selection(a.work)["subjects"])]
+    per = {m: {} for m in members}
+    keys, checks = {}, {}
+    for sub in subs:
+        bkey, base = _scored(a, cache, sub, a.base)
+        keys[sub] = {"base": bkey["feature_hash"], "spec": bkey["spec_hash"]}
+        v = base.valid
+        if v.size != mask.size:
+            raise RuntimeError(f"{sub}: scores hold {v.size} columns, the ISC mask {mask.size}")
+        back = resampled_r2(rs._restrict(base.groups, np.flatnonzero(v)), np.ones(len(base.groups["labels"])))
+        checks[sub] = float(np.nanmax(np.abs(back - base.r2[v])))
+        if checks[sub] > 1e-4:
+            raise RuntimeError(f"{sub}: per-group sums miss the stored R² by {checks[sub]:.2g}")
+        rois = rs.roi_columns(labels, mask, v, rule["min_cols"])
+        counts = rs.draw_counts(len(base.groups["labels"]), rule["n_boot"], rule["seed"])
+        for m, pattern in members.items():
+            mkey, got = _scored(a, cache, sub, f"{a.base},{m}={pattern}")
+            keys[sub][m] = mkey["feature_hash"]
+            if not np.array_equal(got.valid, v):
+                raise RuntimeError(f"{sub} {m}: valid columns differ from the base's")
+            d = rs.roi_deltas(base.groups, got.groups, rois, counts)
+            adj = rs.holm({r: x["p"] for r, x in d.items()})
+            per[m][sub] = {r: {**x, "p_holm": adj[r]} for r, x in d.items()}
+            print(f"{sub} {m}: {len(d)} ROIs; best ΔR² "
+                  f"{max((x['delta'] for x in d.values()), default=float('nan')):.4f}", flush=True)
+    out = {"block": a.block, "register": REGISTER, "subjects": subs, "rule": rule,
+           "base": base_bands, "members": {m: {**rs.verdict(per[m], rule), "per_subject": per[m]} for m in members},
+           "mask": {"kind": "ISC", "path": str(Path(a.work) / "isc.npz"), "n": int(mask.sum())},
+           "keys": keys, "group_sums_check_max_abs": checks,
+           "provenance": h.provenance("read", {}),
+           "created": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    dest = Path(a.out)
+    dest.mkdir(parents=True, exist_ok=True)
+    stem = dest / f"rescue_{a.block}_{REGISTER}"
+    stem.with_suffix(".json").write_text(json.dumps(out, indent=2) + "\n")
+    rows = [{"member": m, "sub": s, "roi": r, **x} for m in members for s, d in per[m].items() for r, x in d.items()]
+    pd.DataFrame(rows).to_csv(stem.with_suffix(".csv"), index=False)
+    for m in members:
+        v = out["members"][m]
+        print(f"{m}: {'RESCUED by ' + ', '.join(v['rescued_by']) if v['rescued'] else 'not rescued'}")
+    print(f"wrote {stem}.json, {stem}.csv")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="verb", required=True)
@@ -537,10 +696,23 @@ def main(argv=None) -> None:
             p.add_argument("--work", type=Path, required=True, help="selection, features and cleaned series")
         return p
 
-    def segment_set(p):
+    def segment_set(p, n_default=None):
         p.add_argument("--tasks", help="comma list of segments (overrides --set)")
         p.add_argument("--set", choices=["mask", "pool"], help="mask = the ISC set; pool = the scored order (default)")
-        p.add_argument("--n-segments", type=int, help="the first N of the scored order")
+        p.add_argument("--n-segments", type=int, default=n_default,
+                       help="the first N of the scored order" + (f" (default {n_default})" if n_default else ""))
+        return p
+
+    def fit_args(p, sub=True):
+        if sub:
+            p.add_argument("--sub", required=True)
+        p.add_argument("--offset-s", type=float, default=OFFSET_S,
+                       help=f"video t 0 = first volume start + offset (default {OFFSET_S})")
+        p.add_argument("--solver", default="random_search")
+        p.add_argument("--n-iter", type=int)
+        p.add_argument("--outer-folds", type=int, default=h.OUTER_FOLDS)
+        p.add_argument("--backend", default="torch_cuda")
+        p.add_argument("--cache", type=Path, required=True, help="score cache (never this dataset's derivatives)")
         return p
 
     common(sub.add_parser("segments"), work=False).set_defaults(func=cmd_segments)
@@ -573,16 +745,23 @@ def main(argv=None) -> None:
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=cmd_onset)
     for name, func in (("plan", cmd_plan), ("score", cmd_score)):
-        p = segment_set(common(sub.add_parser(name)))
-        p.add_argument("--sub", required=True)
+        p = fit_args(segment_set(common(sub.add_parser(name)), SCORED_SEGMENTS))
         p.add_argument("--bands", required=True, help="name=regex,... over the feature tables' columns")
-        p.add_argument("--offset-s", type=float, default=0.0, help="video t 0 = first volume start + offset")
-        p.add_argument("--solver", default="random_search")
-        p.add_argument("--n-iter", type=int)
-        p.add_argument("--outer-folds", type=int, default=h.OUTER_FOLDS)
-        p.add_argument("--backend", default="torch_cuda")
-        p.add_argument("--cache", type=Path, required=True, help="score cache (never this dataset's derivatives)")
         p.set_defaults(func=func)
+    p = common(sub.add_parser("rois"))
+    p.add_argument("--dlabel", type=Path, required=True, help="HCP-MMP1 on fsLR 32k (BALSA dlabel)")
+    p.add_argument("--area-table", type=Path, help=f"area -> section table (default <atlases>/{AREA_TABLE})")
+    p.set_defaults(func=cmd_rois)
+    p = segment_set(common(sub.add_parser("read")), SCORED_SEGMENTS)
+    fit_args(p, sub=False)
+    p.add_argument("--block", required=True, help="the reduced block's label (output name)")
+    p.add_argument("--base", required=True, help="the base fit's --bands (name=regex,...)")
+    p.add_argument("--member", action="append", required=True,
+                   help="name=regex: the member band added to the base (repeat per member)")
+    p.add_argument("--subs", help="comma list (default: the selection's subjects)")
+    p.add_argument("--rois", type=Path, help="ROI table (default <work>/rois.tsv)")
+    p.add_argument("--out", type=Path, required=True)
+    p.set_defaults(func=cmd_read)
     a = ap.parse_args(argv)
     a.func(a)
 
