@@ -39,7 +39,8 @@ def test_audio_and_video_extensions_are_found(tmp_path, rel):
 
 @pytest.mark.parametrize("name,head", [("recording.bin", WAV_HEAD),
                                        ("memo", MP4_HEAD),
-                                       ("clip.dat2", b"ID3\x04\x00")])
+                                       ("clip.dat2", b"ID3\x04\x00"),
+                                       ("memo2", b"\xff\xfb\x90\x64\x00")])  # MPEG-1 L3, no ID3
 def test_renamed_recordings_are_found_by_content(tmp_path, name, head):
     _put(tmp_path, f"sub-01/misc/{name}", head)
     found = media.find_media(tmp_path)
@@ -105,3 +106,11 @@ def test_cli_media_exit_codes(tmp_path, capsys):
     assert "sub-02/ses-01/beh/memo.m4a" in capsys.readouterr().out
     _put(work, "sub-02/ses-01/beh/memo2.m4a")
     assert release_export.main(pre + [str(work), "--allow-dir", "sub-02"]) == 0
+
+
+@pytest.mark.parametrize("name,head", [("lh.white.preaparc", b"\xff\xff\xfecreated by"),  # FreeSurfer surface
+                                       ("rh.white.K", b"\xff\xff\xff\x00\x02D"),  # FreeSurfer curvature
+                                       ("blob", b"\xff\xea\x90\x00")])            # sync bits, reserved version
+def test_binary_formats_starting_ff_ff_are_not_mpeg(tmp_path, name, head):
+    _put(tmp_path, f"derivatives/fmriprep/sourcedata/freesurfer/sub-01/surf/{name}", head)
+    assert media.find_media(tmp_path) == []
