@@ -71,3 +71,22 @@ def test_family_is_tb_only(cc):
 def test_unknown_dataset(cc):
     with pytest.raises(SystemExit, match="unknown dataset"):
         cc.use_dataset("films")
+
+
+def test_lead_out_puts_the_grid_end_on_the_scan_end(cc, monkeypatch):
+    """Full-precision event times: last offset + lead-out (as passed) = scan end."""
+    cc.use_dataset("nat")
+    (run,) = cc.discover_runs()
+    run.events.write_text("onset\tduration\n13.509463680995452\t1.97\n"
+                          "695.5913613719894\t213.99095093600056\n")
+    monkeypatch.setattr(cc.Run, "scan_end", lambda self: 942.0)
+    passed = float(cc.lead_out_arg(run.lead_out()))
+    assert abs(run.last_offset() + passed - 942.0) < 1e-6
+
+
+def test_whole_ms_lead_out_is_unchanged(cc, monkeypatch):
+    """A whole-ms last offset keeps its whole-ms lead-out (no recompose)."""
+    (run,) = cc.discover_runs()
+    run.events.write_text("onset\tduration\n9.0\t3.0\n285.0\t3.0\n")
+    monkeypatch.setattr(cc.Run, "scan_end", lambda self: 303.0)
+    assert run.lead_out() == 15.0 and cc.lead_out_arg(run.lead_out()) == "15"
