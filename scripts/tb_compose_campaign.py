@@ -56,7 +56,9 @@ the film stores instead of the item stores, into
 feature frames are placed at its onset in the run (the verb's gridded rule:
 a frame lands in the 0.5 s bin it covers by at least half, so the film's
 onset is rounded to the nearest bin). No comparability table (the values
-are the film's own readout, nothing is rendered), and no media.
+are the film's own readout, nothing is rendered), and no media. The
+gridded film stores only: the film transcript store has no word times, so
+it is refused (`refused_stores`) rather than stamped across each film.
 
     tb_compose_campaign.py run --dataset nat --subject 03
     tb_compose_campaign.py verify --dataset nat
@@ -137,8 +139,14 @@ DATASETS = {
         tasks=("NATencoding",),
         events_glob="sub-*/ses-*/func/*_task-NATencoding_*events.tsv",
         stores=("movies_frames_features.parquet",
-                "movies_audio_frames_features.parquet",
-                "movies_transcript_words_features.parquet"),
+                "movies_audio_frames_features.parquet"),
+        # The film transcript store carries no word times (its onset is null
+        # on every row), so compose can only stamp each word with its film's
+        # whole presentation: a table that looks like a word timeline and
+        # misplaces every word. Refused until the store carries word onsets.
+        refused_stores={"movies_transcript_words_features.parquet":
+                        "the film transcript store has no word onsets; compose "
+                        "would stamp every word with its film's whole span"},
         comparability=False, media=False, families=False,
         title="MMMData naturalistic runs: each film's feature frames placed "
               "at its onset in the run",
@@ -262,8 +270,11 @@ def discover_runs(subject: str | None = None) -> list[Run]:
 
 def resolve_stores(names: list[str]) -> list[Path]:
     paths = []
+    refused = DATASET.get("refused_stores", {})
     for n in names:
         p = Path(n) if os.sep in n else STORE_DIR / n
+        if p.name in refused:
+            raise SystemExit(f"dataset {DATASET_NAME!r} refuses {p.name}: {refused[p.name]}")
         if not p.exists():
             raise SystemExit(f"item store not found: {p}")
         paths.append(p)
