@@ -50,6 +50,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import subprocess
@@ -63,7 +64,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness as h  # noqa: E402  (also puts braintwill, functional_space and src/python on the path)
 import reliability as rel  # noqa: E402
-from braintwill.encoding import (EncodingSpec, FrameFeatures, ScoreCache, cache_key,  # noqa: E402
+from braintwill.encoding import (FrameFeatures, ScoreCache, cache_key,  # noqa: E402
                                  feature_set_hash, fir_design, score)
 from neuroimaging import data_quality as dq  # noqa: E402
 from neuroimaging.confounds import get_regime, regime_design  # noqa: E402
@@ -452,8 +453,10 @@ class Request:
         seg = segments(a).set_index("task")
         self.video_s = {t: float(seg.loc[t, "video_s"]) if "video_s" in seg else video_seconds(seg.loc[t, "video"])
                         for t in self.tasks}
-        base = h.film_spec(solver=a.solver, n_iter=a.n_iter)
-        self.spec = EncodingSpec(ridge=base.ridge, outer_folds=a.outer_folds)
+        # the rescue spaces' spec (harness ``model_spec``: float64 eigh, alphas batched, per-group
+        # sums for ``rescue.py read``'s group bootstrap), so friends add-one reads match films'
+        self.spec = dataclasses.replace(h.model_spec(a.solver, a.n_iter, group_sums=True),
+                                        outer_folds=a.outer_folds)
         prov = hashlib.sha256()
         for t in self.tasks:
             prov.update(cleaned_path(a.work, self.sub, t).with_suffix(".json").read_bytes())
