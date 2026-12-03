@@ -8,7 +8,8 @@ Reads mmm_scanlog.xlsx and merges:
 
 Outputs per-subject sessions.tsv files to <source_dir>/sub-XX/ (every
 column, every logged session). With --bids, also writes the BIDS-root copy
-<bids_root>/sub-XX/sub-XX_sessions.tsv: pipeline-only columns stripped, and
+<bids_root>/sub-XX/sub-XX_sessions.tsv: pipeline-only and sensitive (health)
+columns stripped, and
 only sessions that exist in the BIDS tree (an aborted session the log numbers
 31, with no data, stays out).
 
@@ -46,6 +47,20 @@ PIPELINE_COLS = [
     "physio_exception",
     "exception_verified",
 ]
+
+# Health information: kept in the source-side copy, stripped from the BIDS-root
+# copy, which is shared with collaborators (DECIDED 2026-12-03). The scan log in
+# <source_dir>/shared/scan_logs stays the record.
+SENSITIVE_COLS = [
+    "medications",
+]
+
+
+def bids_copy(subj_df: pd.DataFrame, present: set[str]) -> pd.DataFrame:
+    """The BIDS-root rows and columns: sessions present in the tree, without
+    the pipeline-tracking or sensitive columns."""
+    drop = [c for c in (*PIPELINE_COLS, *SENSITIVE_COLS) if c in subj_df.columns]
+    return subj_df[subj_df["session_id"].isin(present)].drop(columns=drop)
 
 # ── Subject / session mapping ────────────────────────────────────────────────
 
@@ -398,7 +413,7 @@ def main(argv=None) -> None:
     ap.add_argument("--subjects", default=None,
                     help="Comma-separated, e.g. sub-06,sub-07 (default: every sub-* in the BIDS root)")
     ap.add_argument("--bids", action="store_true",
-                    help="Also write the BIDS-root copy (pipeline columns stripped, "
+                    help="Also write the BIDS-root copy (pipeline and sensitive columns stripped, "
                          "sessions present in the tree only)")
     ap.add_argument("--out-dir", type=Path, default=None,
                     help="Write under this directory instead (DIR/sub-XX/ and, with --bids, "
@@ -539,7 +554,7 @@ def main(argv=None) -> None:
 
         if args.bids:
             present = {p.name for p in (BIDS_ROOT / subj).glob("ses-*") if p.is_dir()}
-            bids_df = subj_df[subj_df["session_id"].isin(present)].drop(columns=PIPELINE_COLS)
+            bids_df = bids_copy(subj_df, present)
             left_out = sorted(set(subj_df["session_id"]) - present)
             bids_path = bids_out / subj / f"{subj}_sessions.tsv"
             bids_path.parent.mkdir(parents=True, exist_ok=True)
