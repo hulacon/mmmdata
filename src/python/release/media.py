@@ -66,10 +66,25 @@ def _sniff(path: Path) -> str | None:
         if head[off:off + len(magic)] == magic and (
                 off2 is None or head[off2:off2 + len(magic2)] == magic2):
             return kind
-    # MPEG audio frame sync (an mp3 without an ID3 tag)
-    if len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0 and head[1] & 0x06:
+    if _mpeg_frame_header(head):  # an mp3 without an ID3 tag
         return "mpeg-audio"
     return None
+
+
+def _mpeg_frame_header(head: bytes) -> bool:
+    """A valid MPEG audio frame header: 11 sync bits, then a version, layer,
+    bitrate index and sampling-rate index that are not reserved/invalid.
+
+    Checking only the sync bits flags other binary formats whose magic starts
+    with ``FF FF``: FreeSurfer surfaces (``FF FF FE``) and curvature files
+    (``FF FF FF``) carry bitrate index 15, which no MPEG stream uses."""
+    if len(head) < 3 or head[0] != 0xFF or head[1] & 0xE0 != 0xE0:
+        return False
+    version = (head[1] >> 3) & 0b11      # 01 is reserved
+    layer = (head[1] >> 1) & 0b11        # 00 is reserved
+    bitrate = head[2] >> 4               # 1111 is invalid
+    rate = (head[2] >> 2) & 0b11         # 11 is reserved
+    return version != 0b01 and layer != 0 and bitrate != 0b1111 and rate != 0b11
 
 
 def _strip_compression(name: str) -> str:
