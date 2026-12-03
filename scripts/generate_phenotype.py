@@ -7,23 +7,37 @@ Reads:
   - mmm_scanlog.xlsx (Final Debriefing Form tab) → phenotype/final_debriefing.tsv
 
 All outputs go to the BIDS root. Each TSV is accompanied by a JSON sidecar.
+participants.tsv leaves out the health columns (SENSITIVE_COLS); the full
+table, with them, is written to <source_dir>/participants.tsv.
+
+Caveat: participants.tsv is built from the intake spreadsheet for the subjects
+in DEMOG_TO_BIDS only. Rows added to the BIDS-root file by hand (later cohorts)
+are not in it, so a re-run drops them. Compare before replacing the live file.
 
 Usage:
     python generate_phenotype.py
 """
 
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT / "src" / "python") not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT / "src" / "python"))
+from core.config import load_config  # noqa: E402
+
 # ── Paths ────────────────────────────────────────────────────────────────────
 
-BIDS_ROOT = Path("/gpfs/projects/hulacon/shared/mmmdata")
+_PATHS = load_config(config_dir=_REPO_ROOT / "config")["paths"]
+BIDS_ROOT = Path(_PATHS["bids_project_dir"])
 # Raw source data lives beside the BIDS root (mmmsourcedata), not under it —
 # the sourcedata/ tree was migrated out in Aug 2026 so the dataset can be
 # shared without exposing PII.
-SCAN_LOGS = BIDS_ROOT.parent / "mmmsourcedata/shared/scan_logs"
+SOURCE_DIR = Path(_PATHS["source_dir"])
+SCAN_LOGS = SOURCE_DIR / "shared" / "scan_logs"
 SCANLOG = SCAN_LOGS / "mmm_scanlog.xlsx"
 DEMOGRAPHICS = SCAN_LOGS / "Demographics Form.xlsx"
 VVIQ_FILE = SCAN_LOGS / "VVIQ.xlsx"
@@ -65,6 +79,21 @@ def _clean_str(v) -> str:
     if s in ("", "None", "nan"):
         return "n/a"
     return s
+
+
+# Health information: in the source-side participants table only, never in the
+# BIDS root, which is shared with collaborators (DECIDED 2026-12-03).
+SENSITIVE_COLS = [
+    "psychiatric_history",
+    "current_medications",
+    "medication_list",
+]
+
+
+def split_sensitive(df: pd.DataFrame, sidecar: dict) -> tuple[pd.DataFrame, dict]:
+    """The BIDS-root table and sidecar: ``df`` and ``sidecar`` without SENSITIVE_COLS."""
+    return (df.drop(columns=[c for c in SENSITIVE_COLS if c in df.columns]),
+            {k: v for k, v in sidecar.items() if k not in SENSITIVE_COLS})
 
 
 # ── Demographics → participants.tsv (all intake data in one place) ────────────
@@ -136,7 +165,9 @@ def generate_participants() -> None:
             "Units": "hours",
         },
     }
-    _write_tsv_json(participants, BIDS_ROOT / "participants.tsv", sidecar)
+    _write_tsv_json(participants, SOURCE_DIR / "participants.tsv", sidecar)
+    bids_df, bids_sidecar = split_sensitive(participants, sidecar)
+    _write_tsv_json(bids_df, BIDS_ROOT / "participants.tsv", bids_sidecar)
 
 
 # ── VVIQ → phenotype/vviq.tsv ───────────────────────────────────────────────
