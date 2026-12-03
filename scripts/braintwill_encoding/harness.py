@@ -415,7 +415,8 @@ def provenance(backend: str, seconds: dict) -> dict:
     import braintwill
 
     bt = Path(braintwill.__file__).resolve().parents[1]
-    mmm = ("scripts/braintwill_encoding", "scripts/functional_space", "src/python/core")
+    mmm = ("scripts/braintwill_encoding", "scripts/functional_space", "src/python/core",
+           "src/python/stimuli/film_words.py")  # film word timing, shared with mmmget
     return {"backend": backend, "seconds": seconds, "mmmdata": _git(_REPO, mmm),
             "braintwill": _git(bt, ("braintwill/encoding", "braintwill/ledger.py", "pyproject.toml")),
             "created": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}

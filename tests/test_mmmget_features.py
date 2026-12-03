@@ -193,9 +193,9 @@ def test_mixed_checkpoints_warn_and_are_non_standard(env):
     assert rec["standard"] is False and "mixes 2 checkpoints" in rec["reason"]
 
 
-def test_tr_grain_is_not_available(env):
-    with pytest.raises(NotImplementedError, match="grain='TR'"):
-        mmmget.features(env.tb, model="gist", grain="TR")
+def test_delays_are_for_the_tr_grain(env):
+    with pytest.raises(TypeError, match="delays= is for grain='TR'"):
+        mmmget.features(env.tb, model="gist", delays=3)
 
 
 def test_missing_store_names_the_key(env, tmp_path, monkeypatch):
@@ -275,3 +275,191 @@ def test_ambiguous_group_on_a_trial_is_never_skipped(env):
     assert list(df["stimulus_id"]) == ["apple", "river"]
     df = mmmget.features(env.tb, model="lexnorm", group={"twp1000": "twp1000_word_chunks2"})
     assert mmmget.provenance_records()[-1]["groups"] == ["twp1000_word_chunks2"]
+
+
+# --- TR grain: placement rules -------------------------------------------
+
+from mmmget import _tr  # noqa: E402
+
+
+def test_untimed_keeps_bins_covered_by_half():
+    # [0.3, 1.3): bin 0 covered 0.4 (dropped), bin 1 fully, bin 2 0.6
+    rep, b, contested = _tr.place_untimed(np.array([0.3]), np.array([1.0]))
+    assert b.tolist() == [1, 2] and contested == 0
+
+
+def test_short_presentation_keeps_its_best_bin_and_zero_duration_none():
+    # 5.2 s with no duration sits inside bin 10 but covers none of it
+    rep, b, _ = _tr.place_untimed(np.array([0.1, 5.2]), np.array([0.2, 0.0]))
+    assert rep.tolist() == [0] and b.tolist() == [0]
+
+
+def test_a_shared_bin_goes_to_the_later_onset_on_a_tie():
+    # both cover half of bin 1 ([0.5, 1.0))
+    rep, b, contested = _tr.place_untimed(np.array([0.0, 0.75]), np.array([0.75, 1.0]))
+    assert contested == 1
+    assert b.tolist().count(1) == 1                     # one owner per bin
+    assert rep[b == 1].tolist() == [1]
+
+
+def test_gridded_frames_start_on_the_first_kept_bin_and_stop_at_the_offset():
+    # a 1.0 s presentation at 0.6: first kept bin 1 ([0.5, 1.0) covered 0.8)
+    mask, b, _ = _tr.place_gridded(np.array([0.6]), np.array([1.0]), np.zeros(4, np.int64),
+                                   np.array([0.0, 0.5, 1.0, 1.5]))
+    assert b.tolist() == [1, 2, 3, 4]
+    assert mask.tolist() == [True, True, False, False]  # bin 3 is covered 0.2
+
+
+def test_centre_stamped_frames_bin_like_start_stamped():
+    mask, b, _ = _tr.place_gridded(np.array([0.0]), np.array([1.0]), np.zeros(2, np.int64),
+                                   np.array([0.25, 0.75]))
+    assert b.tolist() == [0, 1] and mask.all()
+    assert _tr.grid_stamp(np.array([0.25, 0.75])) == "center"
+    with pytest.raises(ValueError, match="neither bin starts nor bin centres"):
+        _tr.grid_stamp(np.array([0.37]))
+
+
+def test_tr_mean_is_over_defined_bins_and_shifts_the_stimulus_later():
+    values = np.array([[1.0], [np.nan], [3.0], [np.nan], [np.nan], [np.nan]])
+    occupied = np.array([True, True, True, False, False, False])
+    mean, cov = _tr.tr_means(values, occupied, n_vol=3, per_tr=3, delay=1)
+    assert np.isnan(mean[0, 0]) and cov[0] == 0     # its span is before the run
+    assert mean[1, 0] == 2.0 and cov[1] == 1.0      # volume 1 reads bins 0-2
+    assert np.isnan(mean[2, 0]) and cov[2] == 0
+
+
+# --- TR grain: the getter ------------------------------------------------
+
+TR = 1.5
+
+
+def _bold(events, n_vol):
+    import nibabel as nib
+
+    bold = events.with_name(events.name.replace("_events.tsv", "_bold.nii.gz"))
+    nib.save(nib.Nifti1Image(np.zeros((2, 2, 2, n_vol), np.float32), np.eye(4)), bold)
+    bold.with_name(bold.name.replace(".nii.gz", ".json")).write_text(
+        json.dumps({"RepetitionTime": TR}))
+
+
+def test_tr_untimed_images_shifted_by_default(env):
+    _bold(env.tb.events, 20)
+    df = mmmget.features(env.tb, model="gist", grain="TR")
+    assert list(df.columns) == ["volume", "onset", "gist_0@d3", "gist_1@d3", "coverage@d3"]
+    assert len(df) == 20 and df["onset"].iloc[9] == 13.5
+    # img01 on screen 9.0-12.0 s: read by volumes 9-10 (13.5-16.5 s), 4.5 s later
+    assert df["gist_0@d3"].iloc[9] == pytest.approx(0.1)
+    assert df["gist_0@d3"].iloc[10] == pytest.approx(0.1)
+    assert np.isnan(df["gist_0@d3"].iloc[6]) and df["coverage@d3"].iloc[6] == 0
+    # img02's gist_1 is undefined: NaN, though its span is fully covered
+    assert np.isnan(df["gist_1@d3"].iloc[15]) and df["coverage@d3"].iloc[15] == 1.0
+    a = df.attrs["mmmget"]
+    assert a["delays"] == [3] and a["non_standard"] is None
+    assert a["placement"]["rule"].startswith("untimed")
+    assert mmmget.provenance_records()[-1]["standard"] is True
+
+
+def test_tr_unshifted_is_recorded_non_standard(env):
+    _bold(env.tb.events, 20)
+    with pytest.warns(UserWarning, match="not the standard HRF shift"):
+        df = mmmget.features(env.tb, model="gist", grain="TR", delays=0)
+    assert df["gist_0@d0"].iloc[6] == pytest.approx(0.1)
+    assert "not the standard HRF shift" in df.attrs["mmmget"]["non_standard"]
+    assert mmmget.provenance_records()[-1]["standard"] is False
+
+
+def test_tr_fir_delays_give_one_block_each(env):
+    _bold(env.tb.events, 20)
+    with pytest.warns(UserWarning):
+        df = mmmget.features(env.tb, model="gist", grain="TR", delays=[3, 4], feature="gist_0")
+    assert [c for c in df.columns if "@" in c] == ["gist_0@d3", "coverage@d3",
+                                                   "gist_0@d4", "coverage@d4"]
+
+
+def test_tr_gridded_word_frames_stop_at_the_word_offset(env, tmp_path):
+    ev = _tsv(env.tb.events.with_name("sub-01_ses-01_task-enc_run-02_events.tsv"), [
+        dict(onset=9.0, duration=0.5, trial_type="word", word="apple", voice="nova", itmno=1)])
+    _bold(ev, 20)
+    df = mmmget.features(SimpleNamespace(events=ev), model="loudness", grain="TR")
+    assert df["rms@d3"].iloc[9] == pytest.approx(0.1)  # the 0.5 s frame fell after the word
+    p = df.attrs["mmmget"]["placement"]
+    assert p["stamp"] == "start" and p["frames_placed"] == 1 and p["frames_dropped"] == 1
+
+
+def test_tr_film_frames(env):
+    _bold(env.nat_enc.events, 160)
+    df = mmmget.features(env.nat_enc, model="gist", grain="TR")
+    # film-a from 12.0 s: frames in bins 24-25, read by volume 11 (bins 24-26)
+    assert df["gist_0@d3"].iloc[11] == pytest.approx(0.75)
+    assert df["coverage@d3"].iloc[11] == pytest.approx(2 / 3)
+
+
+def _film_words(env):
+    root = env.store.parent
+    (root / "movies" / "film-a").mkdir(parents=True)
+    pd.DataFrame(dict(stimulus_id="film-a", chunk_idx=[0, 0, 1], word_idx=[0, 1, 2],
+                      word=["I'm", "here", "now"], onset=[0.0, 1.2, 300.0],
+                      offset=[0.4, 1.5, 300.4])).to_csv(
+        root / "movies" / "film-a" / "transcribe_transcript_words.csv", index=False)
+    pd.DataFrame(dict(stimulus_id="film-a", word_idx=[0, 1, 2, 3], chunk_idx=[0, 0, 0, 1],
+                      word=["i", "'m", "here", "now"])).to_csv(
+        root / "movies" / "transcript_fasttext_words.csv", index=False)
+    pd.DataFrame(dict(stimulus_id="film-a", chunk_idx=[0, 1, 2], n_words=[3, 1, 0])).to_csv(
+        root / "movies" / "transcript_readability_chunks.csv", index=False)
+    rows = []
+    for w, v in enumerate([1.0, 3.0, 8.0, 50.0]):
+        rows += _rows("film-a", "fasttext", {"ft_0": v}, chunk_idx=0 if w < 3 else 1, word_idx=w)
+    _group(env.store, "movies_transcript_words", rows)
+    _group(env.store, "movies_transcript_chunks",
+           _rows("film-a", "readability", {"fk": 4.0}, chunk_idx=0)
+           + _rows("film-a", "readability", {"fk": 9.0}, chunk_idx=1)
+           + _rows("film-a", "readability", {"fk": 7.0}, chunk_idx=2))
+    _bold(env.nat_enc.events, 160)
+    F._film_word_times.cache_clear()
+
+
+def test_tr_film_words_sit_at_their_asr_onsets(env):
+    _film_words(env)
+    df = mmmget.features(env.nat_enc, model="fasttext", grain="TR")
+    # "i" and "'m" take I'm's onset (12.0 s, bin 24), "here" 13.2 s (bin 26):
+    # bin means 2.0 and 8.0, volume 11 their mean; "now" starts after the film ends
+    assert df["ft_0@d3"].iloc[11] == pytest.approx(5.0)
+    assert df["coverage@d3"].iloc[11] == pytest.approx(2 / 3)
+    p = df.attrs["mmmget"]["placement"]
+    assert p["words_placed"] == 3 and p["words_after_offset"] == 1
+
+
+def test_tr_film_chunks_sit_at_their_words_and_wordless_chunks_are_allowed(env):
+    _film_words(env)
+    df = mmmget.features(env.nat_enc, model="readability", grain="TR")
+    assert df["fk@d3"].iloc[11] == pytest.approx(4.0)  # chunk 0 at its three words
+
+
+def test_tr_refuses_shapes_it_does_not_place(env):
+    _group(env.store, "movies_annot_chunks",
+           _rows("film-a", "annot", {"a_0": 1.0}, chunk_idx=0)
+           + _rows("film-a", "annot", {"a_0": 2.0}, chunk_idx=1))
+    _bold(env.nat_enc.events, 160)
+    with pytest.raises(NotImplementedError, match="grain='item'"):
+        mmmget.features(env.nat_enc, model="annot", grain="TR")
+
+
+def test_tr_mixes_no_two_stimulus_sets(env):
+    _group(env.store, "twp1000_word_extra", _rows("apple", "gist", {"gist_0": 5.0})
+           + _rows("river", "gist", {"gist_0": 6.0}))
+    _bold(env.tb.events, 20)
+    with pytest.raises(ValueError, match="Pass trial_type="):
+        mmmget.features(env.tb, model="gist", grain="TR")
+    df = mmmget.features(env.tb, model="gist", grain="TR", trial_type="image")
+    assert df["gist_0@d3"].iloc[9] == pytest.approx(0.1)
+
+
+def test_tr_text_only_model_is_refused(env):
+    _bold(env.tb.events, 20)
+    with pytest.raises(ValueError, match="only text features"):
+        mmmget.features(env.tb, model="caption", grain="TR")
+
+
+def test_tr_needs_the_bold_beside_the_events(env):
+    with pytest.raises(mmmget.SourceNotConfigured, match="no BOLD beside"):
+        mmmget.features(env.tb, model="gist", grain="TR")
