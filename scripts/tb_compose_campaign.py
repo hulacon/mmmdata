@@ -50,6 +50,17 @@ directory is already populated. `--force` redoes both. Any run whose media
 has unmapped items, or whose compose exits non-zero, fails the campaign
 loudly rather than being skipped.
 
+Naturalistic runs (`--dataset nat`): every NATencoding run, composed from
+the film stores instead of the item stores, into
+`<derivatives>/stimuli_features/nat/` with the same layout. Each film's own
+feature frames are placed at its onset in the run (the verb's gridded rule:
+a frame lands in the 0.5 s bin it covers by at least half, so the film's
+onset is rounded to the nearest bin). No comparability table (the values
+are the film's own readout, nothing is rendered), and no media.
+
+    tb_compose_campaign.py run --dataset nat --subject 03
+    tb_compose_campaign.py verify --dataset nat
+
 Env: /gpfs/projects/hulacon/shared/envs/stimfeat (psytwill >= 0.19.0,
 Pillow, soundfile) with ffmpeg on PATH for media.
 """
@@ -90,6 +101,7 @@ DATASET_NAME = "tb"
 OUT_ROOT = FEATURES_ROOT / DATASET_NAME
 
 TASKS = ("TBencoding", "TBretrieval")
+EVENTS_GLOB = "sub-*/ses-*/func/*_task-TB*_events.tsv"
 # The item stores the compose route was validated on (tb-timelines log
 # 2026-09-15/18): one per modality. Other shared1000_*/twp1000_* stores
 # carry the same text models and would collide on model name in the verb.
@@ -109,6 +121,45 @@ FAMILIES = {
     ),
 }
 PSYTWILL = STIMFEAT_ENV / "bin" / "psytwill"
+
+# What differs between the composed datasets. `tb` is the default above;
+# `--dataset` rebinds the module's dataset constants from here.
+DATASETS = {
+    "tb": dict(
+        tasks=TASKS, events_glob=EVENTS_GLOB, stores=DEFAULT_STORES,
+        comparability=True, media=True, families=True,
+        title="MMMData trial-based runs composed onto the movie feature grid",
+        verb_note="`psytwill compose`: events + item feature stores -> "
+                  "movie-schema tables on the 0.5 s grid, plus a browsable "
+                  "media render of each run",
+        stores_note="item feature stores"),
+    "nat": dict(
+        tasks=("NATencoding",),
+        events_glob="sub-*/ses-*/func/*_task-NATencoding_*events.tsv",
+        stores=("movies_frames_features.parquet",
+                "movies_audio_frames_features.parquet",
+                "movies_transcript_words_features.parquet"),
+        comparability=False, media=False, families=False,
+        title="MMMData naturalistic runs: each film's feature frames placed "
+              "at its onset in the run",
+        verb_note="`psytwill compose`: events + film feature stores -> "
+                  "movie-schema tables on the 0.5 s grid of the run",
+        stores_note="film feature stores"),
+}
+DATASET = DATASETS["tb"]
+
+
+def use_dataset(name: str) -> None:
+    """Point the module at one composed dataset (its tasks, stores, root)."""
+    global DATASET, DATASET_NAME, OUT_ROOT, TASKS, EVENTS_GLOB, DEFAULT_STORES
+    if name not in DATASETS:
+        raise SystemExit(f"unknown dataset {name!r}; one of {sorted(DATASETS)}")
+    DATASET = DATASETS[name]
+    DATASET_NAME = name
+    OUT_ROOT = FEATURES_ROOT / name
+    TASKS = DATASET["tasks"]
+    EVENTS_GLOB = DATASET["events_glob"]
+    DEFAULT_STORES = DATASET["stores"]
 
 _EVENTS_RE = re.compile(
     r"^sub-(?P<sub>[^_]+)_ses-(?P<ses>[^_]+)_task-(?P<task>[^_]+)_run-(?P<run>[^_]+)_events\.tsv$"
@@ -176,12 +227,12 @@ class Run:
 
 
 def discover_runs(subject: str | None = None) -> list[Run]:
-    """Every TB encoding/retrieval events.tsv under the BIDS root that has a
+    """Every events.tsv of the dataset's tasks under the BIDS root that has a
     BOLD file beside it. A run with events but no BOLD is reported, not
     composed: the grid has nothing to span."""
     runs: list[Run] = []
     orphans: list[Path] = []
-    for ev in sorted(BIDS_ROOT.glob("sub-*/ses-*/func/*_task-TB*_events.tsv")):
+    for ev in sorted(BIDS_ROOT.glob(EVENTS_GLOB)):
         m = _EVENTS_RE.match(ev.name)
         if not m or m["task"] not in TASKS:
             continue
@@ -197,7 +248,7 @@ def discover_runs(subject: str | None = None) -> list[Run]:
               file=sys.stderr)
     if not runs:
         raise SystemExit(
-            f"no TB runs found under {BIDS_ROOT} (subject={subject!r}); "
+            f"no {DATASET_NAME} runs found under {BIDS_ROOT} (subject={subject!r}); "
             "check config/local.toml [paths] bids_project_dir"
         )
     return runs
@@ -227,7 +278,7 @@ def write_dataset_description(stores: list[Path]) -> Path:
         return p
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
     desc = {
-        "Name": "MMMData trial-based runs composed onto the movie feature grid",
+        "Name": DATASET["title"],
         "BIDSVersion": "1.9.0",
         "DatasetType": "derivative",
         "GeneratedBy": [
@@ -235,20 +286,18 @@ def write_dataset_description(stores: list[Path]) -> Path:
                 "Name": "psytwill",
                 "Version": psytwill_version(),
                 "CodeURL": "https://github.com/hulacon/psytwill",
-                "Description": "`psytwill compose`: events + item feature stores -> "
-                               "movie-schema tables on the 0.5 s grid, plus a "
-                               "browsable media render of each run",
+                "Description": DATASET["verb_note"],
             },
             {
                 "Name": "mmmdata/scripts/tb_compose_campaign.py",
-                "Description": "Campaign driver: one compose per TB BOLD run; grid "
+                "Description": f"Campaign driver: one compose per {DATASET_NAME} BOLD run; grid "
                                "spans n_volumes x RepetitionTime of the run's BOLD "
                                "(lead-out = scan end - last event offset)",
             },
         ],
         "SourceDatasets": [
             {"URL": "../../..", "Description": "events.tsv and BOLD headers of the raw BIDS dataset"},
-            {"URL": "../psytwill", "Description": "item feature stores: " + ", ".join(s.name for s in stores)},
+            {"URL": "../psytwill", "Description": DATASET["stores_note"] + ": " + ", ".join(s.name for s in stores)},
             {"URL": "../../../stimuli", "Description": "stimulus registry and media (rendered frames/audio embed these)"},
         ],
         "HowToAcknowledge": "Composed tables follow the movie-table schema of "
@@ -259,7 +308,12 @@ def write_dataset_description(stores: list[Path]) -> Path:
     return p
 
 
-def comparability_path(args: argparse.Namespace) -> Path:
+def comparability_path(args: argparse.Namespace) -> Path | None:
+    """The comparability table, or None for a dataset that takes none."""
+    if not DATASET["comparability"]:
+        if args.comparability is not None:
+            raise SystemExit(f"dataset {DATASET_NAME!r} takes no comparability table")
+        return None
     name = ("comparability.tsv" if args.family is None
             else f"comparability_{args.family}.tsv")
     p = args.comparability or (OUT_ROOT / name)
@@ -273,13 +327,14 @@ def comparability_path(args: argparse.Namespace) -> Path:
 
 def compose_cmd(run: Run, stores: list[Path], lead_out: float, *,
                 media: bool, force: bool, sparse: bool,
-                comparability: Path, family: str | None = None) -> list[str]:
+                comparability: Path | None, family: str | None = None) -> list[str]:
     cmd = [str(PSYTWILL), "compose", str(run.events),
            "--stores", *map(str, stores),
            "--registry", str(REGISTRY_DIR),
-           "--lead-out", f"{lead_out:g}",
-           "--comparability", str(comparability),
-           "-o", str(run.out_dir), "--json"]
+           "--lead-out", f"{lead_out:g}"]
+    if comparability is not None:
+        cmd += ["--comparability", str(comparability)]
+    cmd += ["-o", str(run.out_dir), "--json"]
     if family is not None:
         cmd += ["--family", family]
     if media:
@@ -333,7 +388,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     stores = resolve_stores(args.stores or list(
         DEFAULT_STORES if args.family is None else FAMILIES[args.family]))
     comparability = comparability_path(args)
-    media = not args.no_media and args.family is None
+    media = DATASET["media"] and not args.no_media and args.family is None
     if media and shutil.which("ffmpeg") is None:
         raise SystemExit("--media needs ffmpeg on PATH (module load ffmpeg); "
                          "or pass --no-media")
@@ -415,6 +470,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if lo is None or abs(lo - r.lead_out()) > 1e-6:
             problems.append(f"{r.stem}: sidecar lead_out {lo} != {r.lead_out()}")
         for mp in metas:
+            if comparability is None:
+                break
             m = json.loads(mp.read_text())
             table = (m.get("comparability") or {}).get("table")
             if table != str(comparability.resolve()):
@@ -430,7 +487,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                                 f"for {unlabelled}")
         if r.media_done():
             n_media += 1
-        elif not args.no_media and args.family is None:
+        elif DATASET["media"] and not args.no_media and args.family is None:
             problems.append(f"{r.stem}: no media frames")
     desc = OUT_ROOT / "dataset_description.json"
     if not desc.exists():
@@ -449,6 +506,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="verb", required=True)
 
     def common(p):
+        p.add_argument("--dataset", choices=sorted(DATASETS), default="tb",
+                       help="which runs and stores: tb (trial-based runs, item "
+                            "stores) or nat (NATencoding runs, film stores)")
         p.add_argument("--subject", help="bare label, e.g. 03")
         p.add_argument("--out-root", type=Path, default=None,
                        help=f"dataset root (default {OUT_ROOT}); a scratch "
@@ -485,6 +545,9 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_verify)
 
     args = ap.parse_args(argv)
+    use_dataset(args.dataset)
+    if args.family is not None and not DATASET["families"]:
+        raise SystemExit(f"--family is for the tb dataset, not {args.dataset!r}")
     if args.out_root is not None:
         global OUT_ROOT
         OUT_ROOT = args.out_root.resolve()
