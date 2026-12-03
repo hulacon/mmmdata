@@ -17,9 +17,14 @@ Every cell writes one §4.1 family -- `<stem>.csv` (or `<stem>_frames.csv` /
 `<stem>_chunks.csv`) plus exactly one `<stem>.meta.json`. The sidecar is the
 done-marker: a cell whose `.meta.json` exists is skipped, which makes the whole
 campaign idempotent and resumable at model granularity with no state file.
-One exception: a viz2psy cell that read a video is done only if its sidecar
-was framed with the current framing table (`input.framing.framing_table_sha256`),
-so a cell extracted before the table, or under an older one, is re-run.
+One exception: a viz2psy cell that read a video is done only if it was framed
+as the current framing table frames that video -- the same stage-0 rule and
+frame source, and the same per-file box (crop, stored size, pixel aspect) as
+the video's row in the table. The table's sha256 is recorded in the sidecar but
+not compared, so a new table version that only adds rows (another corpus's
+videos) does not re-extract cells whose boxes did not change; a cell extracted
+before the table, or whose box moved, is re-run. (psytwill's fit-corpus driver
+applies the same parity rule.)
 
 Framing: every viz2psy cell that reads a video passes the reviewed framing
 table (`[paths] framing_table` in config/base.toml; `$STIMFEAT_FRAMING_TABLE`
@@ -520,7 +525,14 @@ def stem_for(src: Source, unit: Unit, model: str) -> Path:
 
 
 VIDEO_SUFFIXES = {".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v"}
+#: The stage-0 framing rule version a video cell must have been framed under to
+#: count as done; mirrors ``viz2psy.framing.STAGE0_VERSION`` (bump both together).
+STAGE0_VERSION = "1"
+#: The frame source the framing rule reads (decoded frames scored directly).
+FRAME_SOURCE = "raw decode"
+SAR_TOL = 1e-5
 _framing_sha: dict = {}
+_framing_rows: dict = {}
 
 
 def framing_table() -> Path | None:
@@ -547,16 +559,55 @@ def framing_sha256() -> str | None:
     return _framing_sha[table]
 
 
+def framing_box(video: str) -> dict | None:
+    """The configured table's row for one video, keyed as viz2psy keys it
+    (absolute, symlinks kept); None when the video has no row."""
+    table = framing_table()
+    framing_sha256()  # refuses a table without its parameter record
+    if table not in _framing_rows:
+        with open(table, newline="") as fh:
+            _framing_rows[table] = {r["path"]: r for r in csv.DictReader(fh)}
+    return _framing_rows[table].get(os.path.abspath(video))
+
+
 def is_video_cell(src: "Source", unit: "Unit") -> bool:
     """A viz2psy cell whose input is one video file."""
     return (src.package == "viz2psy" and len(unit.inputs) == 1
             and Path(unit.inputs[0]).suffix.lower() in VIDEO_SUFFIXES)
 
 
-def is_done(stem: Path) -> bool:
-    """The sidecar exists; for a viz2psy video cell, it was also framed with the
-    current framing table (or, with no table configured, without one)."""
-    meta = stem.with_suffix(".meta.json")
+def framing_current(rule: dict, video: str) -> bool:
+    """Framing parity for one video cell: the sidecar's ``input.framing`` block
+    against the video's row in the current table.
+
+    Compared: stage-0 version, frame source, and the per-file box (crop on each
+    edge, stored width x height, pixel aspect). The table's version and sha256
+    are not compared, so a table that only gained rows leaves the cell done.
+    With no table configured, the cell is done only if it was framed without one.
+    """
+    if framing_table() is None:
+        return not rule.get("framing_table_sha256")
+    if rule.get("stage0_version") != STAGE0_VERSION or rule.get("frame_source") != FRAME_SOURCE:
+        return False
+    row = framing_box(video)
+    if row is None or row.get("error"):
+        return False
+    crop = rule.get("crop") or {}
+    try:
+        if any(int(crop.get(e, -1)) != int(row[f"crop_{e}"]) for e in ("left", "right", "top", "bottom")):
+            return False
+        if list(rule.get("stored_wh") or []) != [int(row["width"]), int(row["height"])]:
+            return False
+        return (rule.get("pixel_aspect") is not None
+                and abs(float(rule["pixel_aspect"]) - float(row["sar"])) <= SAR_TOL)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def is_done(src: "Source", unit: "Unit", model: str) -> bool:
+    """The cell's sidecar exists; for a viz2psy video cell, the video was also
+    framed as the current framing table frames it (`framing_current`)."""
+    meta = stem_for(src, unit, model).with_suffix(".meta.json")
     if not meta.exists():
         return False
     try:
@@ -566,7 +617,9 @@ def is_done(stem: Path) -> bool:
     inp = side.get("input") or {}
     if side.get("extractor") != "viz2psy" or inp.get("type") != "video":
         return True
-    return (inp.get("framing") or {}).get("framing_table_sha256") == framing_sha256()
+    if not is_video_cell(src, unit):
+        return False  # a video sidecar on a cell that does not read one video: stale, re-run
+    return framing_current(inp.get("framing") or {}, unit.inputs[0])
 
 
 # aud2psy models that read the stored diarize turn table: conversation derives
@@ -1095,7 +1148,7 @@ def cmd_plan(args) -> int:
         done = todo = 0
         for unit in units:
             for model in runnable:
-                if is_done(stem_for(src, unit, model)):
+                if is_done(src, unit, model):
                     done += 1
                 else:
                     todo += 1
@@ -1237,7 +1290,7 @@ def _run_batch_group(group: list, args) -> tuple[int, int, list]:
     failures = []
     for s, unit, m in group:
         stem = stem_for(s, unit, m)
-        if not is_done(stem):
+        if not is_done(s, unit, m):
             n_fail += 1
             failures.append(f"{s.key}/{m}[{unit.id}]")
             continue
@@ -1266,7 +1319,7 @@ def _run_group_individually(group: list, args) -> tuple[int, int, list]:
             print(f"  {s.key}/{m}[{unit.id}]\n      {' '.join(command_for(s, unit, m))}")
             continue
         r = subprocess.run(command_for(s, unit, m))
-        if r.returncode == 0 and is_done(stem):
+        if r.returncode == 0 and is_done(s, unit, m):
             n_ok += 1
         else:
             n_fail += 1
@@ -1279,7 +1332,7 @@ def cmd_run(args) -> int:
     redo = getattr(args, "redo", False)
     todo = [(s, u, m) for s, u, m in cells
             if m not in UNAVAILABLE
-            and (redo or not is_done(stem_for(s, u, m)))]
+            and (redo or not is_done(s, u, m))]
     skipped = len(cells) - len(todo)
     blocked = sorted({m for s, u, m in cells if m in UNAVAILABLE})
 
@@ -1333,7 +1386,7 @@ def cmd_run(args) -> int:
         print(f"  [{i}/{len(todo)}] {label} ...", flush=True)
         r = subprocess.run(cmd)
         dt = time.time() - t0
-        if r.returncode == 0 and is_done(stem):
+        if r.returncode == 0 and is_done(src, unit, model):
             bad = [] if args.no_verify else family_violations(stem)
             if bad:
                 report_violations(label, bad)
@@ -1369,7 +1422,7 @@ def cmd_run(args) -> int:
 def cmd_verify(args) -> int:
     """Re-check every already-written cell, without re-extracting anything."""
     cells = [(s_, u, m) for s_, u, m in _filtered(args)
-             if is_done(stem_for(s_, u, m))]
+             if is_done(s_, u, m)]
     n_bad = 0
     by_kind: dict[str, int] = {k: 0 for k in VIOLATION_KINDS}
     for src, unit, model in cells:
@@ -1475,7 +1528,7 @@ def aggregate_groups(args) -> tuple[dict[tuple[str, str, str], list[Path]],
     groups: dict[tuple[str, str, str], list[Path]] = {}
     skipped: list[tuple[Path, str]] = []
     for src, unit, model in _filtered(args):
-        if not is_done(stem_for(src, unit, model)):
+        if not is_done(src, unit, model):
             continue
         reason = not_admitted(src.package, model)
         if reason:
