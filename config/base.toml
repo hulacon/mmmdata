@@ -48,7 +48,9 @@ fit_corpus_media_dir = "/gpfs/projects/hulacon/shared/psytwill/fit-corpus-media"
 # extraction passes it (`--framing-table`), so the models score each film's
 # picture without its bars, at square pixels. Built by `viz2psy framing`
 # (detect -> review -> finalize); a generated table, so it lives on GPFS.
-framing_table = "/gpfs/projects/hulacon/shared/psytwill/fit-corpora/space/framing/v2/framing_table.csv"
+# A new table version may move this key freely: video cells count as done by
+# their per-file box (stimfeat_campaign.framing_current), not the table sha256.
+framing_table = "/gpfs/projects/hulacon/shared/psytwill/fit-corpora/space/framing/v3/framing_table.csv"
 
 # The psytwill-space release's pass manifest (psytwill.passmanifest): every fit-corpus
 # extraction cell the release may run, with producer pins. fitcorpus_extract.sbatch
