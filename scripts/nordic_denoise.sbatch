@@ -93,13 +93,20 @@ fi
 # Load MATLAB and run NORDIC
 module load matlab/R2024a
 
-matlab -nodisplay -nosplash -nodesktop -r "\
+# -batch, not -r "...; exit": under -r an error() inside nordic_denoise skips
+# the `exit`, MATLAB drops to its prompt, reads end-of-input and exits 0, so a
+# failed denoise reported success. -batch exits non-zero on an uncaught error.
+matlab -nodisplay -batch "\
     addpath('${NORDIC_TOOLBOX}'); \
     addpath('${REPO_ROOT}/scripts'); \
-    nordic_denoise('${BOLD_IN}', '${OUT_DIR}'); \
-    exit" 2>&1
+    nordic_denoise('${BOLD_IN}', '${OUT_DIR}');" 2>&1
 
 EXIT_STATUS=$?
+# A zero exit is believed only if the denoised file is there.
+if [ "${EXIT_STATUS}" -eq 0 ] && [ ! -s "${OUT_DIR}/${BOLD_BASENAME}" ]; then
+    echo "ERROR: MATLAB exited 0 but wrote no ${OUT_DIR}/${BOLD_BASENAME}" >&2
+    EXIT_STATUS=1
+fi
 
 # Print completion
 echo ""
