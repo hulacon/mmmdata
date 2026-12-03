@@ -9,6 +9,7 @@ the lab's standards come with the data:
         design = mmmget.confounds(run, regime="<name>")      # registry regime
         ...
     v1 = mmmget.roi("##", "schaefer400-7:LH_Vis_1")
+    trials = mmmget.features(run, model="<model>")           # one row per stimulus event
     mmmget.write_result(table, spec, out_dir, "<stem>")      # mmmview-valid + provenance
 
 and ``mmmview check <out_dir>`` confirms a results directory still meets the
@@ -31,6 +32,7 @@ from ._version import __version__
 from .catalog_runs import Run, runs
 from .conditions import events
 from .confound_regimes import confounds
+from .stimulus_features import features
 from .provenance import provenance_records, reset_provenance
 from .results import provenance_block, write_result
 from .rois import ROI, roi
@@ -40,6 +42,7 @@ __all__ = [
     "__version__",
     "runs", "Run",
     "confounds",
+    "features",
     "roi", "ROI",
     "events",
     "write_result", "provenance_block",
