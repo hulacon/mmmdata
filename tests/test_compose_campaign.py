@@ -15,6 +15,9 @@ def cc(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("compose_campaign_under_test", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, mod)  # dataclasses look it up
+    # the script inserts src/python at import; keep that out of the session's
+    # sys.path (test_portability asserts a single entry)
+    monkeypatch.setattr(sys, "path", list(sys.path))
     spec.loader.exec_module(mod)
     bids = tmp_path / "bids"
     func = bids / "sub-01" / "ses-01" / "func"
