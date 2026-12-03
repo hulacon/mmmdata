@@ -139,7 +139,7 @@ def video_seconds(path: Path) -> float:
 def n_volumes(path: Path) -> int:
     import nibabel as nib
 
-    return int(nib.load(str(path)).header.get_data_shape()[0])  # header only: no data read
+    return int(nib.load(str(path)).shape[0])  # from the header: the data are not read
 
 
 def cmd_timing(a) -> None:
