@@ -38,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import warnings
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
@@ -222,14 +223,30 @@ def _read(group: str, model: str, ids: Optional[Iterable[str]],
     return df
 
 
-def _versions(df: pd.DataFrame, group: str, model: str) -> list[str]:
-    v = sorted(df["extractor_version"].dropna().astype(str).unique())
-    if len(v) > 1:
-        raise ValueError(
-            f"model {model!r} in {group!r} has rows from {len(v)} extractor "
-            f"versions {v}; the store mixes extractions, so no answer from it "
-            "is one model's")
-    return v
+def _versions(df: pd.DataFrame) -> list[str]:
+    """The extractor versions behind these rows: recorded, never compared.
+
+    A version bump that leaves a model's parity key alone does not change
+    its output (Contract B), so a group holding cells from two package
+    versions of one checkpoint is one model's output (psytwill rules
+    3c.2-3c.3).
+    """
+    return sorted(df["extractor_version"].dropna().astype(str).unique())
+
+
+def _parity_reason(model: str, checkpoints: list[str], where: str) -> Optional[str]:
+    """Why a call is non-standard when one feature column mixes checkpoints.
+
+    The store sidecar records each input's checkpoint (the other parity-key
+    fields, gate and window, live in the per-cell sidecars and are psytwill
+    parity's to check). Like psytwill parity, this warns and never refuses.
+    """
+    if len(checkpoints) <= 1:
+        return None
+    reason = (f"model {model!r} mixes {len(checkpoints)} checkpoints in {where} "
+              f"{checkpoints}: its columns are not one model's output")
+    warnings.warn(reason, stacklevel=3)
+    return reason
 
 
 def _checkpoints(meta: dict, model: str) -> list[str]:
@@ -400,7 +417,9 @@ def features(
         then one column per feature. Undefined values (no face, unvoiced)
         are NaN; what NaN means for each feature is in
         ``df.attrs["mmmget"]["nulls"]``, with the model's extractor
-        version, checkpoint and the store sidecar's sha256.
+        versions, checkpoint and the store sidecar's sha256. Versions are
+        recorded, not compared; a column mixing checkpoints warns and is
+        recorded as non-standard.
     """
     if not model:
         raise TypeError("features() needs model=")
@@ -435,12 +454,15 @@ def features(
         meta, sha = sidecar(g)
         coords = _coords(df)
         out = _wide(df, ["stimulus_id", *coords]) if not df.empty else df
+        cks = _checkpoints(meta, model)
+        reason = _parity_reason(model, cks, repr(g))
         info = dict(grain="item", model=model, stimulus_set=stimulus_set,
-                    groups=[g], extractor_version=_versions(df, g, model),
-                    checkpoint=_checkpoints(meta, model),
+                    groups=[g], extractor_version=_versions(df), checkpoint=cks,
                     sidecar_sha256={g: sha}, coordinates=coords or None)
-        out.attrs["mmmget"] = {**info, "nulls": meta.get("model_nulls", {}).get(model, {})}
-        record("features", standard=True, **info, n_stimuli=int(df["stimulus_id"].nunique()))
+        out.attrs["mmmget"] = {**info, "nulls": meta.get("model_nulls", {}).get(model, {}),
+                               "non_standard": reason}
+        record("features", standard=reason is None, reason=reason, **info,
+               n_stimuli=int(df["stimulus_id"].nunique()))
         return out
 
     # trial grain
@@ -486,7 +508,7 @@ def features(
                 "so a trial row would need an aggregate mmmget does not make. Use "
                 "grain='item' for the store's own rows")
         meta, sha = sidecar(g)
-        used[g] = dict(version=_versions(df, g, model), checkpoint=_checkpoints(meta, model),
+        used[g] = dict(version=_versions(df), checkpoint=_checkpoints(meta, model),
                        sha=sha, nulls=meta.get("model_nulls", {}).get(model, {}))
         wide = _wide(df, ["stimulus_id"]) if not df.empty else pd.DataFrame(index=pd.Index([], name="stimulus_id"))
         absent = sorted(set(sub["store_id"]) - set(wide.index))
@@ -508,13 +530,15 @@ def features(
     out = out[lead + [c for c in out.columns if c not in lead]]
     out = out.sort_values("event_row", kind="stable").reset_index(drop=True)
 
+    cks = sorted({c for u in used.values() for c in u["checkpoint"]})
+    reason = _parity_reason(model, cks, f"{where} (groups {sorted(used)})")
     info = dict(grain="trial", model=model, groups=sorted(used),
                 extractor_version=sorted({v for u in used.values() for v in u["version"]}),
-                checkpoint=sorted({c for u in used.values() for c in u["checkpoint"]}),
+                checkpoint=cks,
                 sidecar_sha256={g: u["sha"] for g, u in used.items()},
                 trial_types=sorted(out["trial_type"].unique()) if "trial_type" in out else None,
                 skipped_trial_types=sorted(set(skipped)) or None)
     out.attrs["mmmget"] = {**info, "nulls": {g: u["nulls"] for g, u in used.items()},
-                           "events": str(source.events)}
-    record("features", standard=True, **info)
+                           "events": str(source.events), "non_standard": reason}
+    record("features", standard=reason is None, reason=reason, **info)
     return out
