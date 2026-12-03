@@ -198,10 +198,16 @@ class Run:
     def last_offset(self) -> float:
         import pandas as pd
         ev = pd.read_csv(self.events, sep="\t", usecols=["onset", "duration"])
-        return round(float((ev["onset"] + ev["duration"]).max()), 3)
+        # unrounded: the verb ends the grid at its own last offset + lead-out,
+        # so rounding here moves the grid end off the scan end (by up to
+        # 0.5 ms with full-precision event times, enough to gain or lose an
+        # edge bin)
+        return float((ev["onset"] + ev["duration"]).max())
 
     def lead_out(self) -> float:
-        lo = round(self.scan_end() - self.last_offset(), 3)
+        # round to 1e-9 only to drop float noise (a whole-ms offset keeps its
+        # whole-ms lead-out, and so the input signature it was composed with)
+        lo = round(self.scan_end() - self.last_offset(), 9)
         if lo < 0:
             raise RuntimeError(
                 f"{self.stem}: events end {self.last_offset()} s after the "
@@ -325,13 +331,19 @@ def comparability_path(args: argparse.Namespace) -> Path | None:
     return p
 
 
+def lead_out_arg(lead_out: float) -> str:
+    """The lead-out as the verb's argument: 12 significant digits (``:g``
+    keeps 6, which loses sub-ms precision on a run past 1000 s)."""
+    return f"{lead_out:.12g}"
+
+
 def compose_cmd(run: Run, stores: list[Path], lead_out: float, *,
                 media: bool, force: bool, sparse: bool,
                 comparability: Path | None, family: str | None = None) -> list[str]:
     cmd = [str(PSYTWILL), "compose", str(run.events),
            "--stores", *map(str, stores),
            "--registry", str(REGISTRY_DIR),
-           "--lead-out", f"{lead_out:g}"]
+           "--lead-out", lead_out_arg(lead_out)]
     if comparability is not None:
         cmd += ["--comparability", str(comparability)]
     cmd += ["-o", str(run.out_dir), "--json"]
