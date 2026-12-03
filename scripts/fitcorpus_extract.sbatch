@@ -127,6 +127,9 @@ export PSYTWILL_FITCORPUS_DURABLE="${PSYTWILL_FITCORPUS_DURABLE:-${FIT_CORPORA_D
 export PSYTWILL_FITCORPUS_SCRATCH="${PSYTWILL_FITCORPUS_SCRATCH:-/gpfs/scratch/hulacon/bhutch/psytwill-fitcorpus}"
 export PSYTWILL_FITCORPUS_MEDIA="${PSYTWILL_FITCORPUS_MEDIA:-${FIT_CORPUS_MEDIA_DIR}}"
 export PSYTWILL_FRAMING_TABLE="${PSYTWILL_FRAMING_TABLE:-${FRAMING_TABLE}}"
+# The release's pass manifest ([paths] pass_manifest): `run` refuses cells outside it.
+# An exported PSYTWILL_PASS_MANIFEST wins; set it to the empty string to run unchecked.
+export PSYTWILL_PASS_MANIFEST="${PSYTWILL_PASS_MANIFEST-${PASS_MANIFEST:-}}"
 export PSYTWILL_NSD_HDF5="${PSYTWILL_NSD_HDF5:-${NSD_DIR}/nsddata_stimuli/stimuli/nsd/nsd_stimuli.hdf5}"
 for var in PSYTWILL_FITCORPUS_DURABLE PSYTWILL_FITCORPUS_MEDIA PSYTWILL_FRAMING_TABLE; do
     if [[ ! -e "${!var}" ]]; then
@@ -136,6 +139,12 @@ for var in PSYTWILL_FITCORPUS_DURABLE PSYTWILL_FITCORPUS_MEDIA PSYTWILL_FRAMING_
 done
 echo "media: ${PSYTWILL_FITCORPUS_MEDIA}"
 echo "framing table: ${PSYTWILL_FRAMING_TABLE}"
+if [[ -n "${PSYTWILL_PASS_MANIFEST}" ]]; then
+    [[ -e "${PSYTWILL_PASS_MANIFEST}" ]] || { echo "ERROR: PSYTWILL_PASS_MANIFEST=${PSYTWILL_PASS_MANIFEST} does not exist" >&2; exit 1; }
+    echo "pass manifest: ${PSYTWILL_PASS_MANIFEST}"
+else
+    echo "pass manifest: none (cells are not checked against a pass)"
+fi
 
 DRIVER=/gpfs/projects/hulacon/shared/mmmdata/code/psytwill/scripts/fitcorpus/extract.py
 

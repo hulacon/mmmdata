@@ -50,6 +50,12 @@ fit_corpus_media_dir = "/gpfs/projects/hulacon/shared/psytwill/fit-corpus-media"
 # (detect -> review -> finalize); a generated table, so it lives on GPFS.
 framing_table = "/gpfs/projects/hulacon/shared/psytwill/fit-corpora/space/framing/v2/framing_table.csv"
 
+# The psytwill-space release's pass manifest (psytwill.passmanifest): every fit-corpus
+# extraction cell the release may run, with producer pins. fitcorpus_extract.sbatch
+# passes it to the driver, whose `run` then refuses cells outside the pass, units off a
+# screen subset, and producers off their pin. A generated, frozen file on GPFS.
+pass_manifest = "/gpfs/projects/hulacon/shared/psytwill/fit-corpora/space/passes/psytwill-space-0.3.0.toml"
+
 # NSD (Natural Scenes Dataset) release tree, the directory holding nsddata/. An outside
 # comparison dataset: MMMData's images are NSD's shared1000. Read by
 # src/python/neuroimaging/nsd.py; its betas may live elsewhere (each tool takes --betas).
