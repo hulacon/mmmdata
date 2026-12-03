@@ -10,6 +10,7 @@ the lab's standards come with the data:
         ...
     v1 = mmmget.roi("##", "schaefer400-7:LH_Vis_1")
     trials = mmmget.features(run, model="<model>")           # one row per stimulus event
+    tr = mmmget.features(run, model="<model>", grain="TR")   # per volume, HRF-shifted (@d3)
     mmmget.write_result(table, spec, out_dir, "<stem>")      # mmmview-valid + provenance
 
 and ``mmmview check <out_dir>`` confirms a results directory still meets the

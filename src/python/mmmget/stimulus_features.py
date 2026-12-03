@@ -19,8 +19,17 @@ Grains (the row unit of the result):
     time-resolved feature would need a per-trial aggregate, which is a
     modelling choice mmmget does not make for you.
 ``TR``
-    One row per BOLD volume, HRF-shifted onto the BOLD clock. Not
-    available in this version.
+    One row per BOLD volume of a run: the mean of the run's 0.5 s feature
+    grid over each volume's span, **HRF-shifted by default** onto the BOLD
+    clock. The stimulus side moves ``d`` TRs later (``d`` = the standard
+    shift, ``[mmmget] hrf_shift_s``, 4.5 s = 3 TRs at TR 1.5 s); brain data
+    is never moved. Every feature column names its delay (``clip_000@d3``),
+    and ``delays=`` other than the standard one is recorded as non-standard.
+    Placement follows psytwill compose (the rules the ``stimuli_features/
+    {tb,nat}`` trees were built with) and, for film transcript words, the
+    encoding harness (``stimuli.film_words``); see :mod:`mmmget._tr`. The
+    grid is built on request from the store and the events file, so it
+    always reflects what the store holds now.
 
 Which stimulus an event presented follows its ``trial_type``
 (:data:`PRESENTED`), never whichever id column is filled in: a word-cued
@@ -44,9 +53,10 @@ from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
 import duckdb
+import numpy as np
 import pandas as pd
 
-from . import _config
+from . import _config, _tr
 from .errors import SourceNotConfigured
 from .provenance import record
 
@@ -60,6 +70,16 @@ DERIVED_MARK = "_psytwill_space"
 
 #: Dataset-relative location of the stimulus registry.
 REGISTRY_DIR = Path("stimuli") / "stimulus_registry"
+
+#: The standard HRF shift, in seconds, when ``[mmmget] hrf_shift_s`` is not
+#: set: 4.5 s, a priori and confirmed by the films' auditory envelope (peak
+#: lag 3 TRs in every subject x session cell; mmmget decision F9).
+HRF_SHIFT_S = 4.5
+
+#: Groups whose rows are film transcript words or chunks with no timing of
+#: their own: the TR grain times them from the ASR words (stimuli.film_words).
+FILM_TRANSCRIPT_GROUPS = {"movies_transcript_words": "word_idx",
+                          "movies_transcript_chunks": "chunk_idx"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -370,6 +390,221 @@ def _as_list(x: str | Sequence[str] | None) -> Optional[list[str]]:
     return [x] if isinstance(x, str) else list(x)
 
 
+def _run_groups(stim: pd.DataFrame, events: pd.DataFrame, model: str,
+                chosen: dict[str, str], wanted: Optional[list[str]], where: str):
+    """``[(stimulus_set, kind, events, group)]`` for each set/kind of a run's
+    stimulus events whose set has a group carrying *model*, and the event
+    types skipped because theirs has none. An ambiguous group, or a skip the
+    caller asked for explicitly, is an error."""
+    resolved, skipped = [], []
+    for (sset, kind), sub in stim.groupby(["stimulus_set", "kind"], dropna=False, sort=True):
+        kind = None if pd.isna(kind) else kind
+        types = sorted(events.loc[sub["event_row"], "trial_type"].unique())
+        try:
+            g = resolve_group(model, sset, kind, chosen.get(sset))
+        except AmbiguousGroup as exc:
+            raise AmbiguousGroup(
+                f"{where}: {exc} for its {types} trials (or pass "
+                f"group={{'{sset}': ...}}, or trial_type= to leave them out)") from None
+        except LookupError:
+            if wanted is not None or sset in chosen:
+                raise
+            skipped += types
+            continue
+        resolved.append((sset, kind, sub, g))
+    if not resolved:
+        raise LookupError(f"{where}: no stimulus event type in this run has a feature "
+                          f"group carrying model {model!r} (event types skipped: {skipped})")
+    return resolved, skipped
+
+
+def _run_events(source: Any, trial_type, root: Path) -> tuple[pd.DataFrame, pd.DataFrame, str, Optional[list[str]]]:
+    if source.events is None:
+        raise SourceNotConfigured(f"the catalog lists no events file for {source}")
+    events = pd.read_csv(source.events, sep="\t")
+    where = Path(source.events).name
+    wanted = _as_list(trial_type)
+    if wanted is not None:
+        unknown = sorted(set(wanted) - set(PRESENTED))
+        if unknown:
+            raise ValueError(f"trial_type {unknown} presents no registered stimulus; "
+                             f"stimulus event types: {sorted(PRESENTED)}")
+        events = events[events["trial_type"].isin(wanted)]
+    return events, resolve_events(events, root, where), where, wanted
+
+
+def bold_grid(events_path: Path | str) -> tuple[int, float]:
+    """``(n_volumes, TR)`` of the BOLD run an events file belongs to: the raw
+    BOLD beside it (its header's volume count; ``RepetitionTime`` from its
+    JSON sidecar, else the header). The grid the composed trees span too."""
+    ev = Path(events_path)
+    bold = ev.with_name(ev.name.replace("_events.tsv", "_bold.nii.gz"))
+    if not bold.exists():
+        raise SourceNotConfigured(f"no BOLD beside {ev.name} ({bold}): the TR grain "
+                                  "needs the run's volume count and TR")
+    import nibabel as nib
+
+    img = nib.load(str(bold))
+    n_vol = int(img.shape[-1])
+    side = bold.with_name(bold.name.replace(".nii.gz", ".json"))
+    tr = (float(json.loads(side.read_text())["RepetitionTime"]) if side.exists()
+          else float(img.header.get_zooms()[-1]))
+    return n_vol, tr
+
+
+def standard_delay(tr: float) -> int:
+    """The standard HRF shift in TRs; an error if it is not a whole number."""
+    shift = float(_config.mmmget_section().get("hrf_shift_s", HRF_SHIFT_S))
+    d = shift / tr
+    if abs(d - round(d)) > 1e-6:
+        raise ValueError(f"the standard HRF shift {shift} s is not a whole number of TRs "
+                         f"(TR {tr} s); pass delays= explicitly")
+    return int(round(d))
+
+
+@lru_cache(maxsize=2)
+def _film_word_times(root: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Every film token's onset with its chunk, and the declared wordless
+    chunks (``stimuli.film_words``), read once per store root."""
+    from stimuli import film_words as fw
+
+    return fw.film_word_chunks(Path(root)), fw.film_wordless_chunks(Path(root))
+
+
+def _tr_grain(source: Any, model: str, chosen: dict[str, str], feats, trial_type,
+              delays, bids_root) -> pd.DataFrame:
+    root = _config.bids_root(bids_root)
+    events, stim, where, wanted = _run_events(source, trial_type, root)
+    resolved, skipped = _run_groups(stim, events, model, chosen, wanted, where)
+    if len(resolved) > 1:
+        sets = [(s, k, sorted(events.loc[sub["event_row"], "trial_type"].unique()))
+                for s, k, sub, _ in resolved]
+        raise ValueError(
+            f"{where}: model {model!r} is carried for more than one kind of stimulus "
+            f"event here {sets}; a TR mixes no two stimulus sets. Pass trial_type= "
+            "to choose one")
+    sset, kind, sub, g = resolved[0]
+    n_vol, tr = bold_grid(source.events)
+    per_tr = tr / _tr.W
+    if abs(per_tr - round(per_tr)) > 1e-6:
+        raise ValueError(f"TR {tr} s is not a whole number of {_tr.W} s bins")
+    per_tr = int(round(per_tr))
+    std = standard_delay(tr)
+    delays = (std,) if delays is None else (
+        (int(delays),) if isinstance(delays, (int, np.integer)) else tuple(int(d) for d in delays))
+    if not delays:
+        raise ValueError("delays= is empty")
+    n_bins = n_vol * per_tr
+
+    ev = events.loc[sub["event_row"]]
+    onset = ev["onset"].to_numpy(float)
+    duration = ev["duration"].to_numpy(float)
+    store_ids = sub["store_id"].to_numpy()
+    df = _read(g, model, set(store_ids), feats)
+    absent = sorted(set(store_ids) - set(df["stimulus_id"]))
+    if absent:
+        raise LookupError(f"{where}: {len(absent)} presented stimuli have no "
+                          f"{model!r} rows in {g!r}: {absent[:10]}")
+    numeric = df.groupby("feature")["value"].apply(lambda v: v.notna().any())
+    text = sorted(numeric.index[~numeric]) if "value_str" in df.columns else []
+    df = df[~df["feature"].isin(text)]
+    if df.empty:
+        raise ValueError(f"model {model!r} has only text features {text}; a TR mean "
+                         "needs numbers (use grain='item')")
+    coords = _coords(df)
+    placement: dict[str, Any] = {}
+    if g in FILM_TRANSCRIPT_GROUPS:
+        unit = FILM_TRANSCRIPT_GROUPS[g]
+        wide = _wide(df, ["stimulus_id", unit]).reset_index()
+        cols = [c for c in wide.columns if c not in ("stimulus_id", unit)]
+        words, wordless = _film_word_times(str(store_dir().parent))
+        timed = wide.merge(words[["stimulus_id", unit, "onset"]], on=["stimulus_id", unit],
+                           how="left")
+        untimed = timed.loc[timed["onset"].isna(), ["stimulus_id", unit]]
+        if unit == "chunk_idx":  # a chunk with no word must be one word2psy declares wordless
+            untimed = untimed.merge(wordless, how="left", indicator="_w")
+            untimed = untimed[untimed["_w"] == "left_only"]
+        if len(untimed):
+            raise ValueError(f"{g}: {len(untimed)} {unit} rows have no ASR word timing "
+                             f"(e.g. {untimed.iloc[0].tolist()})")
+        rows = timed.dropna(subset=["onset"]).reset_index(drop=True)
+        # every showing of a film in the run gets its words
+        pairs = [(i, j) for j, sid in enumerate(rows["stimulus_id"])
+                 for i in np.flatnonzero(store_ids == sid)]
+        pres = np.array([i for i, _ in pairs], dtype=np.int64)
+        rows = rows.iloc[[j for _, j in pairs]].reset_index(drop=True)
+        playing, b = _tr.place_words(onset, duration, pres, rows["onset"].to_numpy(float))
+        x = rows[cols].to_numpy(float)[playing]
+        b = b[playing]
+        placement = dict(rule="film words (harness): a word in the bin holding its onset, "
+                              "a bin the mean of its words",
+                         unit=unit, words_placed=int(playing.sum()),
+                         words_after_offset=int((~playing).sum()))
+    elif not coords and not df.duplicated(["stimulus_id", "feature"]).any():
+        wide = _wide(df, ["stimulus_id"])
+        cols = list(wide.columns)
+        rep, b, contested = _tr.place_untimed(onset, duration)
+        x = wide.loc[store_ids[rep], cols].to_numpy(float)
+        placement = dict(rule="untimed (compose): the presentation's bins covered by half",
+                         contested_bins=contested,
+                         presentations_without_bins=int(len(onset) - len(np.unique(rep))))
+    elif coords == ["time"]:
+        stamp = _tr.grid_stamp(df["time"].to_numpy(float))
+        wide = _wide(df, ["stimulus_id", "time"]).reset_index()
+        cols = [c for c in wide.columns if c not in ("stimulus_id", "time")]
+        reps = [np.flatnonzero(store_ids == s) for s in wide["stimulus_id"]]
+        pres = np.concatenate(reps)
+        frames = np.repeat(np.arange(len(wide)), [len(r) for r in reps])
+        mask, b, contested = _tr.place_gridded(onset, duration, pres,
+                                               wide["time"].to_numpy(float)[frames])
+        x = wide[cols].to_numpy(float)[frames][mask]
+        b = b[mask]
+        placement = dict(rule="gridded (compose): item bin 0 on the first covered bin, "
+                              "covered bins only", stamp=stamp, contested_bins=contested,
+                         frames_placed=int(mask.sum()), frames_dropped=int((~mask).sum()))
+    else:
+        raise NotImplementedError(
+            f"group {g!r} times model {model!r} by {coords or 'repeated rows'}; the TR grain "
+            "places one-value-per-stimulus models, frame grids (time) and film transcript "
+            "words/chunks only. Use grain='item' for the store's own rows")
+    if text:
+        placement["text_features_left_out"] = text
+
+    values, occupied = _tr.bin_table(n_bins, b, x)
+    out = pd.DataFrame({"volume": np.arange(n_vol), "onset": np.arange(n_vol) * tr})
+    blocks = []
+    for d in delays:
+        mean, cov = _tr.tr_means(values, occupied, n_vol, per_tr, d)
+        block = pd.DataFrame(mean, columns=[f"{c}@d{d}" for c in cols])
+        block[f"coverage@d{d}"] = cov
+        blocks.append(block)
+    out = pd.concat([out, *blocks], axis=1)
+
+    meta, sha = sidecar(g)
+    cks = _checkpoints(meta, model)
+    reasons = []
+    if delays != (std,):
+        reasons.append(f"delays {list(delays)} are not the standard HRF shift "
+                       f"[{std}] ({std * tr:g} s at TR {tr:g} s)")
+    pr = _parity_reason(model, cks, repr(g))
+    if pr:
+        reasons.append(pr)
+    reason = "; ".join(reasons) or None
+    if delays != (std,):
+        warnings.warn(f"features(grain='TR'): {reasons[0]}", stacklevel=3)
+    info = dict(grain="TR", model=model, groups=[g], stimulus_set=sset,
+                extractor_version=_versions(df), checkpoint=cks, sidecar_sha256={g: sha},
+                trial_types=sorted(ev["trial_type"].unique()),
+                skipped_trial_types=sorted(set(skipped)) or None,
+                delays=list(delays), standard_delay=std, hrf_shift_s=std * tr,
+                tr=tr, n_volumes=n_vol, bin_s=_tr.W)
+    out.attrs["mmmget"] = {**info, "placement": placement,
+                           "nulls": {g: meta.get("model_nulls", {}).get(model, {})},
+                           "events": str(source.events), "non_standard": reason}
+    record("features", standard=reason is None, reason=reason, **info)
+    return out
+
+
 def features(
     source: Any = None,
     model: Optional[str] = None,
@@ -379,6 +614,7 @@ def features(
     group: str | dict[str, str] | None = None,
     trial_type: str | Sequence[str] | None = None,
     feature: str | Sequence[str] | None = None,
+    delays: int | Sequence[int] | None = None,
     bids_root: Path | str | None = None,
 ) -> pd.DataFrame:
     """Stimulus features from one *2psy model.
@@ -406,6 +642,11 @@ def features(
         skipped, and recorded as skipped.
     feature : str or list, optional
         A subset of the model's feature columns.
+    delays : int or list of int, optional
+        ``TR`` grain only: the stimulus-side delays in TRs. Defaults to the
+        standard HRF shift (``[mmmget] hrf_shift_s`` / TR, 3 at 4.5 s and TR
+        1.5 s). Anything else (``0`` for unshifted, ``[3, 4, 5]`` for an
+        FIR) works, warns, and is recorded as non-standard.
 
     Returns
     -------
@@ -419,7 +660,12 @@ def features(
         ``df.attrs["mmmget"]["nulls"]``, with the model's extractor
         versions, checkpoint and the store sidecar's sha256. Versions are
         recorded, not compared; a column mixing checkpoints warns and is
-        recorded as non-standard.
+        recorded as non-standard. ``TR``: one row per volume, ``volume`` and
+        ``onset`` (the volume's start, BOLD clock), then per delay ``d`` one
+        ``<feature>@d<d>`` column per feature and ``coverage@d<d>``, the
+        fraction of the volume's stimulus span the model's stimuli occupied.
+        A volume whose span holds no defined value is NaN, never filled.
+        ``df.attrs["mmmget"]["placement"]`` says which rule placed the model.
     """
     if not model:
         raise TypeError("features() needs model=")
@@ -427,16 +673,20 @@ def features(
     grain = grain or ("trial" if is_run else "item")
     if grain not in GRAINS:
         raise ValueError(f"grain {grain!r} is not one of {GRAINS}")
-    if grain == "TR":
-        raise NotImplementedError(
-            "grain='TR' (HRF-shifted, one row per BOLD volume) is not available "
-            "in this mmmget version; use grain='trial', or grain='item' for "
-            "time-resolved features")
+    if delays is not None and grain != "TR":
+        raise TypeError("delays= is for grain='TR'")
     feats = _as_list(feature)
     if isinstance(group, dict):
         chosen = dict(group)
     else:
         chosen = {_set_of(group): group} if group else {}
+
+    if grain == "TR":
+        if not is_run:
+            raise ValueError("grain='TR' needs a run (an object with an events path)")
+        if stimulus_set is not None:
+            raise TypeError("stimulus_set= is for the item grain; a run's events decide it")
+        return _tr_grain(source, model, chosen, feats, trial_type, delays, bids_root)
 
     if grain == "item":
         if is_run:
@@ -470,35 +720,12 @@ def features(
         raise ValueError("grain='trial' needs a run (an object with an events path)")
     if stimulus_set is not None:
         raise TypeError("stimulus_set= is for the item grain; a run's events decide it")
-    if source.events is None:
-        raise SourceNotConfigured(f"the catalog lists no events file for {source}")
     root = _config.bids_root(bids_root)
-    events = pd.read_csv(source.events, sep="\t")
-    where = Path(source.events).name
-    wanted = _as_list(trial_type)
-    if wanted is not None:
-        unknown = sorted(set(wanted) - set(PRESENTED))
-        if unknown:
-            raise ValueError(f"trial_type {unknown} presents no registered stimulus; "
-                             f"stimulus event types: {sorted(PRESENTED)}")
-        events = events[events["trial_type"].isin(wanted)]
-    stim = resolve_events(events, root, where)
+    events, stim, where, wanted = _run_events(source, trial_type, root)
 
-    pieces, used, skipped = [], {}, []
-    for (sset, kind), sub in stim.groupby(["stimulus_set", "kind"], dropna=False, sort=True):
-        kind = None if pd.isna(kind) else kind
-        types = sorted(events.loc[sub["event_row"], "trial_type"].unique())
-        try:
-            g = resolve_group(model, sset, kind, chosen.get(sset))
-        except AmbiguousGroup as exc:
-            raise AmbiguousGroup(
-                f"{where}: {exc} for its {types} trials (or pass "
-                f"group={{'{sset}': ...}}, or trial_type= to leave them out)") from None
-        except LookupError:
-            if wanted is not None or sset in chosen:
-                raise
-            skipped += types
-            continue
+    resolved, skipped = _run_groups(stim, events, model, chosen, wanted, where)
+    pieces, used = [], {}
+    for sset, kind, sub, g in resolved:
         df = _read(g, model, sub["store_id"], feats)
         coords = _coords(df)
         if coords or df.duplicated(["stimulus_id", "feature"]).any():
@@ -518,9 +745,6 @@ def features(
         pieces.append(sub.drop(columns="kind").merge(wide, left_on="store_id",
                                                      right_index=True, how="left")
                       .drop(columns="store_id"))
-    if not pieces:
-        raise LookupError(f"{where}: no stimulus event type in this run has a feature "
-                          f"group carrying model {model!r} (event types skipped: {skipped})")
 
     out = pd.concat(pieces, ignore_index=True)
     ev_cols = [c for c in ("onset", "duration", "trial_type") if c in events.columns]
