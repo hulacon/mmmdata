@@ -411,7 +411,7 @@ def cmd_onset(a) -> None:
         grid = feat.index.to_numpy() - feat.index[0]
         hrf_hi = glover(0.5)
         conv = np.convolve(f - f.mean(), hrf_hi)[: f.size]
-        keep = np.isfinite(y).all(axis=1)
+        keep = np.isfinite(y).any(axis=1)  # NaN rows = non-steady state; NaN columns = invalid
         y = y[keep]
         ys.append(rel._zscore(y))
         for s in shifts:
@@ -420,6 +420,8 @@ def cmd_onset(a) -> None:
     y = np.concatenate(ys)
     valid = np.isfinite(y).all(axis=0)
     y = y[:, valid]
+    if y.shape[0] < 100 or y.shape[1] < a.top:
+        raise RuntimeError(f"onset: {y.shape[0]} rows x {y.shape[1]} valid columns is too few to read")
     for s in shifts:
         x = np.concatenate(regs[s])
         x = (x - x.mean()) / x.std()
@@ -427,6 +429,8 @@ def cmd_onset(a) -> None:
         z = np.arctanh(np.clip(r, -0.999999, 0.999999)) * np.sqrt(len(x) - 3)
         top = np.sort(r)[-a.top:]
         res[s] = {"top_mean_r": round(float(top.mean()), 5), "n_z_gt_5": int((z > 5).sum())}
+    if any(not np.isfinite(res[s]["top_mean_r"]) for s in shifts):
+        raise RuntimeError(f"onset: non-finite top-{a.top} mean r: {res}")
     best_top = max(shifts, key=lambda s: res[s]["top_mean_r"])
     best_n = max(shifts, key=lambda s: res[s]["n_z_gt_5"])
     out = {"sub": sub, "tasks": tasks, "model": a.model, "column": a.column, "shifts_tr": res,
@@ -530,6 +534,12 @@ def main(argv=None) -> None:
             p.add_argument("--work", type=Path, required=True, help="selection, features and cleaned series")
         return p
 
+    def segment_set(p):
+        p.add_argument("--tasks", help="comma list of segments (overrides --set)")
+        p.add_argument("--set", choices=["mask", "pool"], help="mask = the ISC set; pool = the scored order (default)")
+        p.add_argument("--n-segments", type=int, help="the first N of the scored order")
+        return p
+
     common(sub.add_parser("segments"), work=False).set_defaults(func=cmd_segments)
     p = common(sub.add_parser("timing"), work=False)
     p.add_argument("--out", type=Path, required=True)
@@ -540,10 +550,7 @@ def main(argv=None) -> None:
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=cmd_select)
     for name, func in (("features", cmd_features), ("clean", cmd_clean)):
-        p = common(sub.add_parser(name))
-        p.add_argument("--tasks")
-        p.add_argument("--set", choices=["mask", "pool"])
-        p.add_argument("--n-segments", type=int)
+        p = segment_set(common(sub.add_parser(name)))
         p.add_argument("--redo", action="store_true")
         if name == "features":
             p.add_argument("--models", default="loudness,spectral")
@@ -554,10 +561,8 @@ def main(argv=None) -> None:
     p = common(sub.add_parser("isc"))
     p.add_argument("--n-null", type=int, default=rel.N_NULL)
     p.set_defaults(func=cmd_isc)
-    p = common(sub.add_parser("onset"))
+    p = segment_set(common(sub.add_parser("onset")))
     p.add_argument("--sub", required=True)
-    p.add_argument("--tasks")
-    p.add_argument("--n-segments", type=int)
     p.add_argument("--model", default="loudness")
     p.add_argument("--column", required=True)
     p.add_argument("--max-shift", type=int, default=3)
@@ -565,10 +570,8 @@ def main(argv=None) -> None:
     p.add_argument("--out", type=Path, required=True)
     p.set_defaults(func=cmd_onset)
     for name, func in (("plan", cmd_plan), ("score", cmd_score)):
-        p = common(sub.add_parser(name))
+        p = segment_set(common(sub.add_parser(name)))
         p.add_argument("--sub", required=True)
-        p.add_argument("--tasks")
-        p.add_argument("--n-segments", type=int)
         p.add_argument("--bands", required=True, help="name=regex,... over the feature tables' columns")
         p.add_argument("--offset-s", type=float, default=0.0, help="video t 0 = first volume start + offset")
         p.add_argument("--solver", default="random_search")
