@@ -134,6 +134,31 @@ figures_dir = "output/figures"
 # earlier (BIDS recommendation; year <= 1925 also marks a date as shifted).
 date_epoch = "1900-01-01"
 
+[share]
+# Collaborator share tree (scripts/share_tree.py, src/python/release/share.py):
+# an allowlisted hard-link copy of the BIDS root that a Globus collection
+# serves. It must sit in the same GPFS fileset as bids_project_dir (hard links
+# cannot cross filesets) and outside it. Sync, then check, before every transfer.
+share_dir = "/gpfs/projects/hulacon/shared/mmmdata-share"
+# Top-level files linked, by name pattern.
+top_files = [
+    "dataset_description.json", "README*", "CHANGES", ".bidsignore",
+    "participants.tsv", "participants.json", "scans.json", "sessions.json",
+    "task-*.json",
+]
+# Directories linked whole (root-relative glob). Anything not listed stays out.
+include = [
+    "sub-*", "phenotype", "stimuli",
+    "derivatives/fmriprep", "derivatives/mriqc",
+]
+# Files dropped from included directories (fnmatch on the root-relative path;
+# `*` crosses `/`). Participant free-recall transcripts stay out until they have
+# been read for identifying content and a redaction spec exists.
+exclude = [
+    "sub-*/*_task-NATretrieval*_beh.*",
+    "sub-*/*word_timestamps*.csv",
+]
+
 [slurm]
 # Default SLURM configuration
 partition = "medium"
