@@ -90,3 +90,10 @@ def test_whole_ms_lead_out_is_unchanged(cc, monkeypatch):
     run.events.write_text("onset\tduration\n9.0\t3.0\n285.0\t3.0\n")
     monkeypatch.setattr(cc.Run, "scan_end", lambda self: 303.0)
     assert run.lead_out() == 15.0 and cc.lead_out_arg(run.lead_out()) == "15"
+
+
+def test_nat_refuses_the_untimed_transcript_store(cc):
+    cc.use_dataset("nat")
+    assert not any("transcript" in st for st in cc.DEFAULT_STORES)
+    with pytest.raises(SystemExit, match="no word onsets"):
+        cc.resolve_stores(["movies_transcript_words_features.parquet"])
