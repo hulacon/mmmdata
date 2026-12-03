@@ -31,14 +31,15 @@ def _rows(sid, model, feats, version="1.0.0", extractor="viz2psy", **coords):
     return out
 
 
-def _group(store, name, rows, nulls=None, checkpoint="ckpt-1"):
+def _group(store, name, rows, nulls=None, checkpoint="ckpt-1", extra_inputs=()):
     df = pd.DataFrame(rows)
     df["time"] = df["time"].astype(float)
     df["chunk_idx"] = df["chunk_idx"].astype("Int64")
     df.to_parquet(store / f"{name}_features.parquet")
     models = sorted(df["model"].unique())
     meta = {"schema_version": "1.3", "models": models,
-            "inputs": [{"models": {m: {"checkpoint": f"{checkpoint}:{m}"} for m in models}}],
+            "inputs": [{"models": {m: {"checkpoint": f"{checkpoint}:{m}"} for m in models}},
+                       *extra_inputs],
             "model_nulls": nulls or {}}
     (store / f"{name}_features.meta.json").write_text(json.dumps(meta))
 
@@ -83,6 +84,10 @@ def env(tmp_path, monkeypatch):
     _group(store, "twp1000_word_chunks2",
            _rows("apple", "lexnorm", {"aoa": 4.0}, chunk_idx=0)
            + _rows("river", "lexnorm", {"aoa": 5.0}, chunk_idx=0))
+    # two extractions of one model under different checkpoints
+    _group(store, "twp1000_word_audio_beats",
+           _rows("apple", "beats", {"bpm": 90.0}) + _rows("river", "beats", {"bpm": 95.0}),
+           extra_inputs=[{"models": {"beats": {"checkpoint": "other-ckpt"}}}])
     _group(store, "twp1000_word_audio_frames",
            _rows("apple", "loudness", {"rms": 0.1}, time=0.0)
            + _rows("apple", "loudness", {"rms": 0.2}, time=0.5))
@@ -172,9 +177,20 @@ def test_model_in_two_groups_needs_group(env):
     assert len(df) == 2
 
 
-def test_mixed_extractor_versions_are_refused(env):
-    with pytest.raises(ValueError, match="2 extractor versions"):
-        mmmget.features(model="llstat", stimulus_set="shared1000")
+def test_versions_are_recorded_not_compared(env):
+    # one checkpoint, two package versions: one model's output (Contract B)
+    df = mmmget.features(model="llstat", stimulus_set="shared1000")
+    assert len(df) == 2
+    (rec,) = mmmget.provenance_records()
+    assert rec["standard"] is True and rec["extractor_version"] == ["1.0.0", "2.0.0"]
+
+
+def test_mixed_checkpoints_warn_and_are_non_standard(env):
+    with pytest.warns(UserWarning, match="mixes 2 checkpoints"):
+        df = mmmget.features(env.tb, model="beats")
+    assert df.attrs["mmmget"]["non_standard"].startswith("model 'beats' mixes")
+    (rec,) = mmmget.provenance_records()
+    assert rec["standard"] is False and "mixes 2 checkpoints" in rec["reason"]
 
 
 def test_tr_grain_is_not_available(env):
