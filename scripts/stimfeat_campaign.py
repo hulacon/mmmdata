@@ -604,15 +604,34 @@ def framing_current(rule: dict, video: str) -> bool:
         return False
 
 
+def below_battery_floor(side: dict) -> list[str]:
+    """psytwill's battery-floor violations for one sidecar (``version_below_floor``
+    lines), or [] when the installed psytwill declares no floors (battery < 0.7).
+
+    A floor marks a model whose output changed under an unchanged checkpoint
+    string (viz2psy ``faces`` < 0.21.0 ran YuNet at score >= 0.9 on the native
+    size; psytwill-space rule 3c.1), so a sidecar's existence alone cannot say
+    the cell is current. Only floor lines count here: the store holds models the
+    battery does not admit, and those stay done as before."""
+    try:
+        from psytwill.battery import check_sidecar, version_key  # noqa: F401  (battery >= 0.7)
+    except ImportError:
+        return []
+    return [v for v in check_sidecar(side) if " version_below_floor " in v]
+
+
 def is_done(src: "Source", unit: "Unit", model: str) -> bool:
-    """The cell's sidecar exists; for a viz2psy video cell, the video was also
-    framed as the current framing table frames it (`framing_current`)."""
+    """The cell's sidecar exists and is at or above any psytwill battery floor
+    for its models (`below_battery_floor`); for a viz2psy video cell, the video
+    was also framed as the current framing table frames it (`framing_current`)."""
     meta = stem_for(src, unit, model).with_suffix(".meta.json")
     if not meta.exists():
         return False
     try:
         side = json.loads(meta.read_text())
     except (OSError, ValueError):
+        return False
+    if below_battery_floor(side):
         return False
     inp = side.get("input") or {}
     if side.get("extractor") != "viz2psy" or inp.get("type") != "video":
