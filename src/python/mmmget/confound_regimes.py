@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+import dataclasses
+from typing import Any, Optional, Sequence
 
 import pandas as pd
 
@@ -31,12 +32,46 @@ class ComparisonDesigns(dict):
         self.absent = absent
 
 
+@dataclasses.dataclass(frozen=True)
+class SelectedDesign(registry.RegimeDesign):
+    """A whole-run :class:`~neuroimaging.confounds.RegimeDesign` that also
+    carries a selection's volumes.
+
+    The design is the whole run's, unchanged: nuisance regressors are fit over
+    the run, and the selected volumes are picked afterwards. ``selection`` is
+    :meth:`mmmget.Selection.volumes` for the run (``volume``, ``event_row``,
+    ``trial_type``, ``stimulus_id``); index a cleaned series with
+    ``selection["volume"]``.
+    """
+
+    selection: Optional[pd.DataFrame] = None
+
+    def selected(self) -> pd.DataFrame:
+        """The design's rows at the selected volumes, after the labels and an
+        ``nss`` column (True on a non-steady-state volume, which a measure drops)."""
+        vol = self.selection.reset_index(drop=True)
+        idx = vol["volume"].to_numpy()
+        return pd.concat([vol, pd.DataFrame({"nss": self.nss[idx]}),
+                          self.columns.iloc[idx].reset_index(drop=True)], axis=1)
+
+
+def _with_selection(design: registry.RegimeDesign, select: Any, run: FmriprepRun):
+    vol = select.volumes(run)
+    if vol.attrs["mmmget"]["n_vol"] != design.n_vol:
+        raise ValueError(
+            f"the BOLD beside {run.events} has {vol.attrs['mmmget']['n_vol']} volumes but "
+            f"the confounds file {design.n_vol} rows; they are not the same run")
+    fields = {f.name: getattr(design, f.name) for f in dataclasses.fields(design)}
+    return SelectedDesign(**fields, selection=vol)
+
+
 def confounds(
     run: FmriprepRun,
     regime: Optional[str] = None,
     *,
     regimes: str | Sequence[str] | None = None,
     columns: Optional[Sequence[str]] = None,
+    select: Any = None,
 ) -> registry.RegimeDesign | dict[str, registry.RegimeDesign] | ComparisonDesigns | pd.DataFrame:
     """A run's confound regressors, by regime name.
 
@@ -62,6 +97,12 @@ def confounds(
 
     A provisional regime is returned when asked for by name but recorded
     as non-standard, since its definition is not yet confirmed.
+
+    ``select=`` (an :func:`mmmget.select` selection) leaves every design
+    whole and returns a :class:`SelectedDesign`, labelling the selected
+    events' volumes: fit on the run, then pick with ``.selected()`` or
+    ``.selection["volume"]``. With ``columns=``, the selection is
+    ``df.attrs["mmmget_selection"]``.
     """
     given = [x is not None for x in (regime, regimes, columns)]
     if sum(given) != 1:
@@ -72,6 +113,8 @@ def confounds(
         df = load_confounds(run, columns=cols)
         record("confounds", standard=False,
                reason="raw columns instead of a registry regime", columns=cols)
+        if select is not None:
+            df.attrs["mmmget_selection"] = select.volumes(run)
         return df
 
     if regimes is not None:
@@ -80,18 +123,18 @@ def confounds(
             designs, absent = {}, {}
             for name in cset.regimes:
                 try:
-                    designs[name] = confounds(run, regime=name)
+                    designs[name] = confounds(run, regime=name, select=select)
                 except registry.RegimeNotApplicable as exc:
                     absent[name] = str(exc)
             record("confounds", standard=True, comparison_set=cset.name,
                    comparison_set_version=cset.version,
                    absent_regimes=sorted(absent) or None)
             return ComparisonDesigns(cset, designs, absent)
-        return {name: confounds(run, regime=name) for name in regimes}
+        return {name: confounds(run, regime=name, select=select) for name in regimes}
 
     reg = registry.get_regime(regime)
     design = registry.regime_design(reg, load_confounds(run))
     record("confounds", standard=not reg.provisional,
            reason="provisional regime" if reg.provisional else None,
            regime=reg.name, regime_version=reg.version, regime_status=reg.status)
-    return design
+    return design if select is None else _with_selection(design, select, run)

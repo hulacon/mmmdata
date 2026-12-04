@@ -615,6 +615,7 @@ def features(
     trial_type: str | Sequence[str] | None = None,
     feature: str | Sequence[str] | None = None,
     delays: int | Sequence[int] | None = None,
+    select: Any = None,
     bids_root: Path | str | None = None,
 ) -> pd.DataFrame:
     """Stimulus features from one *2psy model.
@@ -647,6 +648,12 @@ def features(
         standard HRF shift (``[mmmget] hrf_shift_s`` / TR, 3 at 4.5 s and TR
         1.5 s). Anything else (``0`` for unshifted, ``[3, 4, 5]`` for an
         FIR) works, warns, and is recorded as non-standard.
+    select : mmmget.Selection, optional
+        Events named once with :func:`mmmget.select`. ``trial``: only the
+        selected trials. ``TR``: only the volumes of the selected events'
+        windows, one row per (event, volume), labelled ``event_row``,
+        ``trial_type``, ``stimulus_id``. ``item``: the stimuli the selection
+        names (it must name films or stimulus ids).
 
     Returns
     -------
@@ -686,11 +693,23 @@ def features(
             raise ValueError("grain='TR' needs a run (an object with an events path)")
         if stimulus_set is not None:
             raise TypeError("stimulus_set= is for the item grain; a run's events decide it")
-        return _tr_grain(source, model, chosen, feats, trial_type, delays, bids_root)
+        out = _tr_grain(source, model, chosen, feats, trial_type, delays, bids_root)
+        return out if select is None else _selected_volumes(out, select, source, bids_root)
 
     if grain == "item":
         if is_run:
             raise ValueError("grain='item' takes stimulus ids, not a run")
+        if select is not None:
+            if source is not None:
+                raise TypeError("give stimulus ids or select=, not both")
+            if select.ids is None:
+                raise TypeError("an item-grain selection names stimuli: select(film=...) "
+                                "or select(stimulus_id=...)")
+            if select.film is not None:
+                if stimulus_set not in (None, "movies"):
+                    raise ValueError(f"select(film=...) names films, not {stimulus_set} stimuli")
+                stimulus_set = "movies"
+            source = list(select.ids)
         if not stimulus_set:
             raise TypeError("grain='item' needs stimulus_set=")
         g = resolve_group(model, stimulus_set, None, chosen.get(stimulus_set))
@@ -753,6 +772,9 @@ def features(
     lead = ["event_row", *ev_cols, "stimulus_set", "stimulus_id"]
     out = out[lead + [c for c in out.columns if c not in lead]]
     out = out.sort_values("event_row", kind="stable").reset_index(drop=True)
+    if select is not None:
+        out = out[out["event_row"].isin(select.events(source, bids_root)["event_row"])]
+        out = out.reset_index(drop=True)
 
     cks = sorted({c for u in used.values() for c in u["checkpoint"]})
     reason = _parity_reason(model, cks, f"{where} (groups {sorted(used)})")
@@ -763,6 +785,18 @@ def features(
                 trial_types=sorted(out["trial_type"].unique()) if "trial_type" in out else None,
                 skipped_trial_types=sorted(set(skipped)) or None)
     out.attrs["mmmget"] = {**info, "nulls": {g: u["nulls"] for g, u in used.items()},
-                           "events": str(source.events), "non_standard": reason}
+                           "events": str(source.events), "non_standard": reason,
+                           "select": None if select is None else select.describe()}
     record("features", standard=reason is None, reason=reason, **info)
+    return out
+
+
+def _selected_volumes(table: pd.DataFrame, select: Any, source: Any,
+                      bids_root: Path | str | None) -> pd.DataFrame:
+    """A TR-grain table's rows at a selection's volumes, labelled by event."""
+    vol = select.volumes(source, bids_root)
+    out = vol.merge(table, on="volume", how="left", validate="many_to_one")
+    lead = ["volume", "onset", *[c for c in vol.columns if c != "volume"]]
+    out = out[lead + [c for c in out.columns if c not in lead]]
+    out.attrs["mmmget"] = {**table.attrs["mmmget"], "select": select.describe()}
     return out
