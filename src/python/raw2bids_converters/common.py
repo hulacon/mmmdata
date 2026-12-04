@@ -104,6 +104,43 @@ def load_movie_index(path=None):
 _MOVIE_INDEX = None
 
 
+def load_movie_file_seconds(path=None):
+    """stimulus_id -> the video file's length in seconds (registry ``file_s``).
+
+    A NATencoding movie event lasts as long as the film was on screen: the
+    routine's length, cut short where the file ends first. The PsychoPy CSV
+    records only the routine, so the file's length comes from the registry.
+    """
+    path = Path(path) if path else movie_registry_path()
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Stimulus registry not found: {path}. Build it with "
+            "scripts/build_stimulus_registry.py.")
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    if rows and "file_s" not in rows[0]:
+        raise KeyError(
+            f"{path} has no file_s column, so a movie event's shown duration "
+            "cannot be capped at its file's length. Fix: rebuild the registry "
+            "with scripts/build_stimulus_registry.py.")
+    return {row["stimulus_id"]: float(row["file_s"]) for row in rows}
+
+
+_MOVIE_FILE_S = None
+
+
+def movie_file_seconds(stimulus_id, table=None):
+    """The length of *stimulus_id*'s video file, from the registry."""
+    global _MOVIE_FILE_S
+    if table is None:
+        if _MOVIE_FILE_S is None:
+            _MOVIE_FILE_S = load_movie_file_seconds()
+        table = _MOVIE_FILE_S
+    if stimulus_id not in table:
+        raise KeyError(f"film {stimulus_id!r} has no file_s in {movie_registry_path()}")
+    return table[stimulus_id]
+
+
 def resolve_movie(name, index=None):
     """A title as the PsychoPy CSV spells it -> (stimulus_id, canonical movie_name).
 

@@ -29,16 +29,17 @@ import build_stimulus_registry as bsr  # noqa: E402
 # Synthetic films: the logic does not depend on real titles.
 REGISTRY = (
     "stimulus_id\tmovie_name\tmovie_name_variants\tvideo_file\tcue_file\t"
-    "annotation_file\tstyle\tduration_s\n"
-    "film-one\tFilm One\tfilm one|FILM 1\tv\tc\ta\tAnimated, speech\t100\n"
-    "film-two\tFilm Two\t\tv\tc\ta\tLive-action, speech\t120\n"
+    "annotation_file\tstyle\tduration_s\tfile_s\n"
+    "film-one\tFilm One\tfilm one|FILM 1\tv\tc\ta\tAnimated, speech\t100\t100.52\n"
+    "film-two\tFilm Two\t\tv\tc\ta\tLive-action, speech\t120\t60.25\n"
 )
 
 
 @pytest.fixture
-def index(tmp_path):
+def index(tmp_path, monkeypatch):
     path = tmp_path / "movies.tsv"
     path.write_text(REGISTRY)
+    monkeypatch.setattr(common, "_MOVIE_FILE_S", common.load_movie_file_seconds(path))
     return common.load_movie_index(path)
 
 
@@ -91,6 +92,30 @@ def test_encoding_writes_canonical_name_and_stimulus_id(tmp_path, index, monkeyp
     others = ev[ev.trial_type != "movie"]
     assert (others.stimulus_id == "n/a").all()
     assert "" not in ev.to_numpy()
+
+
+def test_movie_duration_is_what_was_shown(tmp_path, index, monkeypatch):
+    """The routine runs 100 s for both films. Film One's file is longer, so
+    the routine cut it off at 100 s; Film Two's file ends at 60.25 s and the
+    screen was blank after that, so it was shown for 60.25 s."""
+    monkeypatch.setattr(common, "_MOVIE_INDEX", index)
+    src = _encoding_csv(tmp_path, ["Film One", "Film Two"])
+    out = tmp_path / "sub-##_ses-##_task-NATencoding_run-01_events.tsv"
+    assert psychopy_encoding.convert_file(str(src), str(out))
+
+    ev = pd.read_csv(out, sep="\t", keep_default_na=False)
+    movies = ev[ev.trial_type == "movie"]
+    assert movies.duration.tolist() == pytest.approx([100.0, 60.25])
+    assert movies.routine_duration.astype(float).tolist() == pytest.approx([100.0, 100.0])
+    assert (ev.loc[ev.trial_type != "movie", "routine_duration"] == "n/a").all()
+    assert "routine_duration" in psychopy_encoding.SIDECAR
+
+
+def test_a_registry_without_file_s_says_how_to_fix_it(tmp_path):
+    path = tmp_path / "movies.tsv"
+    path.write_text("\n".join(line.rsplit("\t", 1)[0] for line in REGISTRY.splitlines()) + "\n")
+    with pytest.raises(KeyError, match="build_stimulus_registry"):
+        common.load_movie_file_seconds(path)
 
 
 def test_encoding_refuses_an_unknown_title(tmp_path, index, monkeypatch):

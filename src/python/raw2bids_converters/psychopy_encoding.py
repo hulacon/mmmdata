@@ -30,7 +30,7 @@ import pandas as pd
 
 from common import (
     BIDS_ROOT, FR_SESSION_OFFSET,
-    bids_ses_fr, bids_sub, int_or_na, require_times, resolve_movie,
+    bids_ses_fr, bids_sub, int_or_na, movie_file_seconds, require_times, resolve_movie,
     write_events_tsv, write_json_sidecar,
 )
 
@@ -155,9 +155,14 @@ def convert_file(psychopy_csv, output_tsv, dry_run=False):
         stimulus_id, movie_name = resolve_movie(row["movie_name"])
         movie_start = times["movies.started"]
         movie_stop = times["movies.stopped"]
+        # The routine runs for mov_len whatever the file's length; where the
+        # file is shorter the screen is blank for the rest, so the film was
+        # shown for the shorter of the two.
+        routine = movie_stop - movie_start
         events_list.append({
             "onset": movie_start - scanner_ref,
-            "duration": movie_stop - movie_start,
+            "duration": min(routine, movie_file_seconds(stimulus_id)),
+            "routine_duration": routine,
             "trial_type": "movie",
             "trial_num": trial_num,
             "subj_num": subj,
@@ -209,7 +214,15 @@ SIDECAR = {
         "Units": "s",
     },
     "duration": {
-        "Description": "Event duration",
+        "Description": ("Event duration. For a movie event, how long the film was on screen: "
+                        "the movie routine's length, cut short at the video file's length "
+                        "(stimulus registry file_s) where the file ends first"),
+        "Units": "s",
+    },
+    "routine_duration": {
+        "Description": ("Movie events: how long the movie routine ran (movies.stopped - "
+                        "movies.started). Longer than duration when the file is shorter "
+                        "than mov_len; the screen was blank for the difference. n/a otherwise"),
         "Units": "s",
     },
     "trial_type": {
@@ -252,7 +265,7 @@ SIDECAR = {
         "Description": "Canonical stimulus_id of the movie in stimuli/stimulus_registry/movies.tsv (movie events; n/a otherwise)",
     },
     "movie_length": {
-        "Description": "Expected duration of the movie in seconds",
+        "Description": "The movie routine's planned length (mov_len in the movie spreadsheet); not the video file's length",
         "Units": "s",
     },
     "style": {
