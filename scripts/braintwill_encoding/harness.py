@@ -445,8 +445,11 @@ TB_SESSIONS = tuple(f"{s:02d}" for s in range(4, 19))  # trial-based sessions (s
 #: cover auditory cortex, and which mask a word- or audio-keyed TB feature set should be read
 #: through is an open decision (mmmdata-agents project-todos, "TB register: a mask for
 #: auditory / word-keyed encoding questions"). Settle it before adding such a set here.
+#: ``group`` sets are read through mmmget (``features(grain="item")``; mmmget-features settle 9A).
+#: ``psytwill`` is a derived psytwill space, which mmmget does not serve (its decision F5,
+#: 2026-12-03): it stays a direct read of the psytwill store.
 TB_SPACES = {
-    "ebind": {"csv": "shared1000/ebind.csv", "bands": {"ebind": r"^ebind_\d{4}$"}},
+    "ebind": {"group": "shared1000_ebind", "model": "ebind", "bands": {"ebind": r"^ebind_\d{4}$"}},
     "psytwill": {"parquet": "psytwill/shared1000_psytwill_space_features.parquet",
                  "bands": {"V": "pspace_v", "VL": "pspace_vl"}},
 }
@@ -461,12 +464,14 @@ def tb_trials(derivatives: Path, bids_root: Path, sub: str) -> pd.DataFrame:
         raise RuntimeError(f"sub-{sub}: trials outside the trial-based sessions: {sorted(set(ses) - set(TB_SESSIONS))}")
     if not t.groupby(["session", "run"], sort=False)["onset"].apply(lambda o: o.is_monotonic_increasing).all():
         raise RuntimeError(f"sub-{sub}: trial_info is not in time order within runs")
-    reg = pd.read_csv(Path(bids_root) / "stimuli" / "stimulus_registry" / "shared1000.tsv", sep="\t",
-                      dtype={"mmmId": str})
-    t = t.merge(reg[["mmmId", "stimulus_id"]], on="mmmId", how="left", validate="many_to_one")
-    if t["stimulus_id"].isna().any():
-        raise RuntimeError(f"sub-{sub}: {t['stimulus_id'].isna().sum()} trials have no shared1000 image")
-    return t
+    # Each trial's image by mmmget's registry rule for an ``image`` event (one registry row per
+    # mmmId, loud otherwise; mmmget-features settle 9A).
+    from mmmget.stimulus_features import resolve_events
+
+    ids = resolve_events(t.assign(trial_type="image"), Path(bids_root), f"sub-{sub} {TB_TREE}/trial_info.csv")
+    if not np.array_equal(ids["event_row"].to_numpy(), np.arange(len(t))):
+        raise RuntimeError(f"sub-{sub}: {len(t) - len(ids)} trials have no shared1000 image")
+    return t.assign(stimulus_id=ids["stimulus_id"].to_numpy())
 
 
 def tb_betas(derivatives: Path, sub: str, trials: pd.DataFrame, table: pd.DataFrame) -> np.ndarray:
@@ -552,8 +557,12 @@ def image_features(stimfeat: Path, space: str) -> dict[str, FrameFeatures]:
     import re
 
     spec = TB_SPACES[space]
-    if "csv" in spec:
-        df = pd.read_csv(Path(stimfeat) / spec["csv"])
+    if "group" in spec:
+        import mmmget
+
+        _mmmget_store(stimfeat)
+        df = mmmget.features(None, model=spec["model"], grain="item", stimulus_set="shared1000",
+                             group=spec["group"]).reset_index()
         cols, bands = [], {}
         for band, pattern in spec["bands"].items():
             got = [c for c in df.columns if re.match(pattern, c)]
@@ -742,11 +751,12 @@ def declared_undefined(stimfeat: Path) -> dict[str, set[str]]:
     store metadata; the TB tables are composed from the same extractors' stores. The text
     table is skipped: its ``undefined`` declarations are about chunk aggregates, and a word
     row's nulls are all ``missing``."""
+    mf = _mmmget_store(stimfeat)
     out: dict[str, set[str]] = {}
     for table in MODEL_TABLES:
         if table == TEXT_TABLE:
             continue
-        meta = json.loads((Path(stimfeat) / "psytwill" / f"{table}_features.meta.json").read_text())
+        meta, _ = mf.sidecar(table)
         for model, nulls in meta["model_nulls"].items():
             out[model] = {f for f, v in nulls.items() if v.get("means") == "undefined"}
     return out
@@ -867,12 +877,54 @@ def film_model_features(long: pd.DataFrame, rows: pd.DataFrame, model: str, gate
     return out, names
 
 
+def _mmmget_store(stimfeat: Path):
+    """mmmget's feature-store module, once its store is checked to be ``<stimfeat>/psytwill``.
+
+    The harness reads the *2psy stores through mmmget (mmmget-features settle 9A), which finds
+    its store from the mmmdata config; ``stimfeat`` still locates what mmmget does not serve
+    (derived psytwill spaces, composed run tables, cuts, ASR words). Two different stores
+    would mix sources silently, so that is an error.
+    """
+    from mmmget import stimulus_features as mf
+
+    want, have = (Path(stimfeat) / "psytwill").resolve(), mf.store_dir().resolve()
+    if have != want:
+        raise RuntimeError(f"mmmget's feature store is {have}, but the harness reads {want}; set "
+                           "[mmmget] stimulus_features_dir (or paths.output_dir) to match")
+    return mf
+
+
+def store_long(stimfeat: Path, table: str, model: str, ids=None, coords=("time",)) -> pd.DataFrame:
+    """One model's rows of store group ``table`` (for ``ids``, or every stimulus):
+    ``stimulus_id``, ``coords``, ``model``, ``feature``, ``value``.
+
+    Read through ``mmmget.features(grain="item", layout="long")``: the store's own rows, so a
+    row the store does not hold stays absent (``word_grid`` reads row presence as word-on). A
+    model the group does not carry is an error; so is a repeated (stimulus, coordinate,
+    feature) row, which the old direct read let ``grid_wide`` pool when the copies agreed.
+    """
+    import mmmget
+
+    _mmmget_store(stimfeat)
+    try:
+        long = mmmget.features(None if ids is None else sorted(set(ids)), model=model, grain="item",
+                               stimulus_set=table.split("_", 1)[0], group=table, layout="long")
+    except LookupError as exc:
+        raise RuntimeError(f"{table}: no rows for model {model!r} ({exc})") from None
+    except ValueError as exc:
+        if "more than one row" in str(exc):
+            raise RuntimeError(f"{model}: a stimulus repeats a feature in {table} ({exc})") from None
+        raise
+    cols = ["stimulus_id", *coords, "model", "feature", "value"]
+    missing = [c for c in coords if c not in long.columns]
+    if missing and not long.empty:
+        raise RuntimeError(f"{table} {model}: the store rows carry no coordinate {missing}")
+    return long.assign(model=model).reindex(columns=cols)
+
+
 def load_model_long(stimfeat: Path, table: str, model: str, rows: pd.DataFrame) -> pd.DataFrame:
     """One model's store rows for the window films."""
-    src = Path(stimfeat) / "psytwill" / f"{table}_features.parquet"
-    return pd.read_parquet(src, columns=["stimulus_id", "time", "model", "feature", "value"],
-                           filters=[("model", "==", model),
-                                    ("stimulus_id", "in", sorted(rows["stimulus_id"]))])
+    return store_long(stimfeat, table, model, rows["stimulus_id"])
 
 
 def load_film_model(stimfeat: Path, rows: pd.DataFrame, space: str
@@ -931,9 +983,7 @@ def film_grid(stimfeat: Path, rows: pd.DataFrame) -> dict[str, int]:
     """Each window film's grid length in bins, from ``FILM_GRID_MODEL``'s films table (the grid
     every films model space of the film is on; ``stack_bands`` refuses any other)."""
     table, model = FILM_GRID_MODEL
-    long = pd.read_parquet(Path(stimfeat) / "psytwill" / f"{table}_features.parquet",
-                           columns=["stimulus_id", "time"],
-                           filters=[("model", "==", model), ("stimulus_id", "in", sorted(rows["stimulus_id"]))])
+    long = store_long(stimfeat, table, model, rows["stimulus_id"])
     stamp = infer_stamp(long["time"].to_numpy())
     start = long["time"].to_numpy(float) - (fs_enc.FRAME_S / 2 if stamp == "center" else 0.0)
     last = pd.Series(start).groupby(long["stimulus_id"].to_numpy()).max()
@@ -1023,10 +1073,10 @@ def film_text_features(long: pd.DataFrame, onsets: pd.DataFrame, rows: pd.DataFr
 
 def load_film_text(stimfeat: Path, rows: pd.DataFrame, model: str, onsets: pd.DataFrame,
                    grid: dict[str, int]) -> tuple[dict[str, FrameFeatures], list[str]]:
-    src = Path(stimfeat) / "psytwill" / f"{TEXT_TABLE}_features.parquet"
-    long = pd.read_parquet(src, columns=["stimulus_id", "chunk_idx", "word_idx", "model", "feature", "value"],
-                           filters=[("model", "==", model), ("stimulus_id", "in", sorted(rows["stimulus_id"]))])
-    long = long[~long["feature"].isin(TEXT_DROPPED)]
+    # Every film's rows, then the window's: a film with no speech has none, which an id-filtered
+    # mmmget read refuses.
+    long = store_long(stimfeat, TEXT_TABLE, model, coords=("chunk_idx", "word_idx"))
+    long = long[long["stimulus_id"].isin(set(rows["stimulus_id"])) & ~long["feature"].isin(TEXT_DROPPED)]
     for sid in rows["stimulus_id"]:  # a film with no speech has no rows; one with speech has them all
         if long["stimulus_id"].eq(sid).any() != onsets["stimulus_id"].eq(sid).any():
             raise RuntimeError(f"{model} {sid}: store rows and film tokens disagree on whether it has words")
@@ -1122,9 +1172,8 @@ def load_chunk_member(stimfeat: Path, table: str, member: str, rows: pd.DataFram
     window film with no rows while the projection has some, is an error downstream
     (``film_block_words``)."""
     src = Path(stimfeat) / "psytwill" / f"{table}_features.parquet"
-    long = pd.read_parquet(src, columns=["stimulus_id", "chunk_idx", "feature", "value"],
-                           filters=[("model", "==", member),
-                                    ("stimulus_id", "in", sorted(rows["stimulus_id"]))])
+    long = store_long(stimfeat, table, member, coords=("chunk_idx",))
+    long = long[long["stimulus_id"].isin(set(rows["stimulus_id"]))]
     if long.empty:
         raise RuntimeError(f"{src}: no rows for model {member!r} in the window films")
     long = long[~long["feature"].str.endswith(BOOKKEEPING_SUFFIXES)]
@@ -2351,9 +2400,7 @@ class Request:
                 src = rescue_projection(paths.out, block, RESCUE_CORPUS["tb-enc"])
                 long = None
                 if member is not None:
-                    long = pd.read_parquet(paths.stimfeat / "psytwill" / f"{RESCUE_TB_TABLE}_features.parquet",
-                                           columns=["stimulus_id", "model", "feature", "value"],
-                                           filters=[("model", "==", member)])
+                    long = store_long(paths.stimfeat, RESCUE_TB_TABLE, member, coords=())
                 images = image_rescue_features(read_projection(src), long, member)
             else:
                 images = image_features(paths.stimfeat, args.space)
@@ -2370,8 +2417,12 @@ class Request:
                               **({"member_source": str(paths.stimfeat / "psytwill" / f"{RESCUE_TB_TABLE}_features.parquet")}
                                  if member else {})}
             else:
-                self.label = {"space": args.space, "source": str(paths.stimfeat / next(
-                    v for k, v in TB_SPACES[args.space].items() if k in ("csv", "parquet")))}
+                spec = TB_SPACES[args.space]
+                self.label = {"space": args.space, "source": str(
+                    paths.stimfeat / "psytwill" / f"{spec['group']}_features.parquet" if "group" in spec
+                    else paths.stimfeat / spec["parquet"])}
+                if "group" in spec:
+                    self.label["read"] = "mmmget.features(grain='item')"
         self.sub = args.sub
         self.key = cache_key(feature_set_hash(self.feats.values()), self.register, self.spec, f"sub-{args.sub}")
 

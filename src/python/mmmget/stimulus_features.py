@@ -24,7 +24,9 @@ Grains (the row unit of the result):
     clock. The stimulus side moves ``d`` TRs later (``d`` = the standard
     shift, ``[mmmget] hrf_shift_s``, 4.5 s = 3 TRs at TR 1.5 s); brain data
     is never moved. Every feature column names its delay (``clip_000@d3``),
-    and ``delays=`` other than the standard one is recorded as non-standard.
+    and ``delays=`` without the standard one (``0`` for unshifted) is
+    recorded as non-standard. A delay set that contains it (an FIR such as
+    ``[3, 4, 5]``) is standard: the standard shift is one of its columns.
     Placement follows psytwill compose (the rules the ``stimuli_features/
     {tb,nat}`` trees were built with) and, for film transcript words, the
     encoding harness (``stimuli.film_words``); see :mod:`mmmget._tr`. The
@@ -583,14 +585,14 @@ def _tr_grain(source: Any, model: str, chosen: dict[str, str], feats, trial_type
     meta, sha = sidecar(g)
     cks = _checkpoints(meta, model)
     reasons = []
-    if delays != (std,):
-        reasons.append(f"delays {list(delays)} are not the standard HRF shift "
-                       f"[{std}] ({std * tr:g} s at TR {tr:g} s)")
+    if std not in delays:
+        reasons.append(f"delays {list(delays)} do not include the standard HRF shift "
+                       f"{std} ({std * tr:g} s at TR {tr:g} s)")
     pr = _parity_reason(model, cks, repr(g))
     if pr:
         reasons.append(pr)
     reason = "; ".join(reasons) or None
-    if delays != (std,):
+    if std not in delays:
         warnings.warn(f"features(grain='TR'): {reasons[0]}", stacklevel=3)
     info = dict(grain="TR", model=model, groups=[g], stimulus_set=sset,
                 extractor_version=_versions(df), checkpoint=cks, sidecar_sha256={g: sha},
@@ -616,6 +618,7 @@ def features(
     feature: str | Sequence[str] | None = None,
     delays: int | Sequence[int] | None = None,
     select: Any = None,
+    layout: str = "wide",
     bids_root: Path | str | None = None,
 ) -> pd.DataFrame:
     """Stimulus features from one *2psy model.
@@ -646,14 +649,21 @@ def features(
     delays : int or list of int, optional
         ``TR`` grain only: the stimulus-side delays in TRs. Defaults to the
         standard HRF shift (``[mmmget] hrf_shift_s`` / TR, 3 at 4.5 s and TR
-        1.5 s). Anything else (``0`` for unshifted, ``[3, 4, 5]`` for an
-        FIR) works, warns, and is recorded as non-standard.
+        1.5 s). A set holding the standard delay (``[3, 4, 5]``, an FIR) is
+        standard; one without it (``0``, unshifted) works, warns, and is
+        recorded as non-standard.
     select : mmmget.Selection, optional
         Events named once with :func:`mmmget.select`. ``trial``: only the
         selected trials. ``TR``: only the volumes of the selected events'
         windows, one row per (event, volume), labelled ``event_row``,
         ``trial_type``, ``stimulus_id``. ``item``: the stimuli the selection
         names (it must name films or stimulus ids).
+    layout : {"wide", "long"}
+        ``item`` grain only. ``long`` returns the store's own rows, one per
+        (stimulus, coordinates, feature): ``stimulus_id``, every coordinate
+        column the group carries, ``feature``, ``value`` (and ``value_str``).
+        A row the store does not hold is absent, not NaN; code that reads row
+        presence (a word is "on" where it has a row) needs this form.
 
     Returns
     -------
@@ -682,6 +692,10 @@ def features(
         raise ValueError(f"grain {grain!r} is not one of {GRAINS}")
     if delays is not None and grain != "TR":
         raise TypeError("delays= is for grain='TR'")
+    if layout not in ("wide", "long"):
+        raise ValueError(f"layout {layout!r} is not 'wide' or 'long'")
+    if layout == "long" and grain != "item":
+        raise TypeError("layout='long' is for grain='item'")
     feats = _as_list(feature)
     if isinstance(group, dict):
         chosen = dict(group)
@@ -721,13 +735,21 @@ def features(
                 raise LookupError(f"{len(missing)} id(s) have no {model!r} rows in "
                                   f"{g!r}: {missing[:10]}")
         meta, sha = sidecar(g)
-        coords = _coords(df)
-        out = _wide(df, ["stimulus_id", *coords]) if not df.empty else df
+        if layout == "long":
+            coords = [c for c in COORDS if c in df.columns and df[c].notna().any()]
+            key = ["stimulus_id", *coords, "feature"]
+            if df.duplicated(key).any():
+                raise ValueError(f"more than one row per {key[:-1]} and feature in {g!r}")
+            vals = ["value"] + (["value_str"] if "value_str" in df.columns and df["value_str"].notna().any() else [])
+            out = df[key + vals].reset_index(drop=True)
+        else:
+            coords = _coords(df)
+            out = _wide(df, ["stimulus_id", *coords]) if not df.empty else df
         cks = _checkpoints(meta, model)
         reason = _parity_reason(model, cks, repr(g))
         info = dict(grain="item", model=model, stimulus_set=stimulus_set,
                     groups=[g], extractor_version=_versions(df), checkpoint=cks,
-                    sidecar_sha256={g: sha}, coordinates=coords or None)
+                    sidecar_sha256={g: sha}, coordinates=coords or None, layout=layout)
         out.attrs["mmmget"] = {**info, "nulls": meta.get("model_nulls", {}).get(model, {}),
                                "non_standard": reason}
         record("features", standard=reason is None, reason=reason, **info,

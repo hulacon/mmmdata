@@ -722,20 +722,33 @@ def test_film_rescue_chunk_refuses_a_member_short_of_a_token_chunk_and_a_band_na
             harness.film_rescue_chunk_features(base, tokens, rows, grid, member, clash, wordless)
 
 
-def test_load_chunk_member_is_wide_per_chunk_and_drops_bookkeeping(harness, tmp_path):
+def _chunk_store(tmp_path, long):
+    """A one-group store mmmget reads (the harness reads the stores through it)."""
+    import json
+
+    long.assign(extractor_version="1.0.0").to_parquet(tmp_path / "psytwill" / "movies_transcript_chunks_features.parquet")
+    models = sorted(long["model"].unique())
+    (tmp_path / "psytwill" / "movies_transcript_chunks_features.meta.json").write_text(json.dumps(
+        {"models": models, "inputs": [{"models": {m: {"checkpoint": m} for m in models}}], "model_nulls": {}}))
+
+
+def test_load_chunk_member_is_wide_per_chunk_and_drops_bookkeeping(harness, tmp_path, monkeypatch):
+    from mmmget import stimulus_features as mf
+
     (tmp_path / "psytwill").mkdir()
+    monkeypatch.setattr(mf, "store_dir", lambda: tmp_path / "psytwill")
     long = pd.DataFrame({"stimulus_id": "film-a", "chunk_idx": [0, 0, 0, 1, 1, 1, 0],
                          "model": ["fasttext"] * 6 + ["sentiment"],
                          "feature": ["fasttext_001", "fasttext_000", "fasttext_n_pooled"] * 2 + ["sentiment_positive"],
                          "value": [1.0, 2.0, 5.0, 3.0, 4.0, 6.0, 0.5]})
-    long.to_parquet(tmp_path / "psytwill" / "movies_transcript_chunks_features.parquet")
+    _chunk_store(tmp_path, long)
     rows = _film_row()
     got = harness.load_chunk_member(tmp_path, "movies_transcript_chunks", "fasttext", rows)
     assert list(got.columns) == ["stimulus_id", "chunk_idx", "fasttext_000", "fasttext_001"]
     assert got["chunk_idx"].tolist() == [0, 1] and got["fasttext_000"].tolist() == [2.0, 4.0]
     with pytest.raises(RuntimeError, match="no rows for model 'interaction'"):
         harness.load_chunk_member(tmp_path, "movies_transcript_chunks", "interaction", rows)
-    pd.concat([long, long.iloc[:1]]).to_parquet(tmp_path / "psytwill" / "movies_transcript_chunks_features.parquet")
+    _chunk_store(tmp_path, pd.concat([long, long.iloc[:1]]))
     with pytest.raises(RuntimeError, match="repeats a feature"):
         harness.load_chunk_member(tmp_path, "movies_transcript_chunks", "fasttext", rows)
 
