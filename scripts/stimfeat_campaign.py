@@ -17,8 +17,11 @@ Every cell writes one §4.1 family -- `<stem>.csv` (or `<stem>_frames.csv` /
 `<stem>_chunks.csv`) plus exactly one `<stem>.meta.json`. The sidecar is the
 done-marker: a cell whose `.meta.json` exists is skipped, which makes the whole
 campaign idempotent and resumable at model granularity with no state file.
-One exception: a viz2psy cell that read a video is done only if it was framed
-as the current framing table frames that video -- the same stage-0 rule and
+Three exceptions. A sidecar below a psytwill battery floor is stale. A
+speech-gated cell (egemaps, speech_emotion, phonetics) is done only if it was
+gated by diarized speaker turns, the one speech gate on every source, isolated
+spoken words included (`SPEECH_GATE`). And a viz2psy cell that read a video
+is done only if it was framed as the current framing table frames that video -- the same stage-0 rule and
 frame source, and the same per-file box (crop, stored size, pixel aspect) as
 the video's row in the table. The table's sha256 is recorded in the sidecar but
 not compared, so a new table version that only adds rows (another corpus's
@@ -622,8 +625,9 @@ def below_battery_floor(side: dict) -> list[str]:
 
 def is_done(src: "Source", unit: "Unit", model: str) -> bool:
     """The cell's sidecar exists and is at or above any psytwill battery floor
-    for its models (`below_battery_floor`); for a viz2psy video cell, the video
-    was also framed as the current framing table frames it (`framing_current`)."""
+    for its models (`below_battery_floor`); a speech-gated cell was gated by
+    `SPEECH_GATE` (`gate_current`); for a viz2psy video cell, the video was also
+    framed as the current framing table frames it (`framing_current`)."""
     meta = stem_for(src, unit, model).with_suffix(".meta.json")
     if not meta.exists():
         return False
@@ -632,6 +636,8 @@ def is_done(src: "Source", unit: "Unit", model: str) -> bool:
     except (OSError, ValueError):
         return False
     if below_battery_floor(side):
+        return False
+    if not gate_current(side, model):
         return False
     inp = side.get("input") or {}
     if side.get("extractor") != "viz2psy" or inp.get("type") != "video":
@@ -647,18 +653,31 @@ def is_done(src: "Source", unit: "Unit", model: str) -> bool:
 TURN_READERS = ("conversation", "egemaps", "speech_emotion", "phonetics")
 SPEECH_GATED = ("egemaps", "speech_emotion", "phonetics")
 
+#: The one speech gate every speech-gated cell is extracted under, on every
+#: source: diarized-turn coverage (aud2psy's default since 0.20.0). One detector
+#: per gate is psytwill-space's rule 3c; a fit and a projection gated by
+#: different detectors disagree on which windows are speech. Isolated spoken
+#: words used to keep the Silero gate because a batch could not hand each file
+#: its own turns; aud2psy 0.24.0's per-file `speakers` manifest column removed
+#: that reason. A sidecar made under another gate (or before 0.20.0, recording
+#: none) is stale, not done: see `gate_current`.
+SPEECH_GATE = "diarize"
 
-def _speech_gate_args(src: Source, model: str) -> list[str]:
-    """Isolated spoken words keep the Silero gate.
 
-    Each file is one speaker saying one word, so a turn table adds nothing, and
-    the batched path (one aud2psy call over many files) cannot hand each file
-    its own turns. Pinning the gate also keeps the single-unit fallback
-    (_run_group_individually) gating exactly like the batch.
-    """
-    if src.source == "word_audio" and model in SPEECH_GATED:
-        return ["--speech-gate", "silero"]
-    return []
+def stored_table(src: Source, unit: Unit, producer: str, table: str) -> Path:
+    """A producer cell's stored side table, e.g. ``diarize`` -> ``*_speakers.csv``,
+    ``transcribe`` -> ``*_transcript_words.csv``. Named from the producer's own
+    stem, so word-audio units (``<word>_<voice>_diarize``) resolve like films."""
+    stem = stem_for(src, unit, producer)
+    return stem.with_name(f"{stem.stem}_{table}.csv")
+
+
+def gate_current(side: dict, model: str) -> bool:
+    """A speech-gated model's sidecar entry records `SPEECH_GATE`; other models pass."""
+    if model not in SPEECH_GATED:
+        return True
+    entry = (side.get("models") or {}).get(model)
+    return isinstance(entry, dict) and entry.get("speech_gate") == SPEECH_GATE
 
 
 def command_for(src: Source, unit: Unit, model: str) -> list[str]:
@@ -675,18 +694,16 @@ def command_for(src: Source, unit: Unit, model: str) -> list[str]:
     if src.package == "aud2psy":
         cmd = [PY, "-m", "aud2psy.cli", model, *unit.inputs,
                "-o", str(stem), "--hop", str(GRID_HOP), *unit.extra]
-        gate = _speech_gate_args(src, model)
-        if model in TURN_READERS and not gate:
+        if model in TURN_READERS:
             # the stored diarize turn table, rather than re-running pyannote;
             # aud2psy fails loudly, naming this path, if the diarize cell has
             # not run yet
-            speakers = unit.out_dir / f"{src.prefix}diarize_speakers.csv"
-            cmd += ["--speakers", str(speakers)]
-        cmd += gate
+            cmd += ["--speakers", str(stored_table(src, unit, "diarize", "speakers"))]
+        if model in SPEECH_GATED:
+            cmd += ["--speech-gate", SPEECH_GATE]
         if model == "speech_rate":
             # likewise: stored transcribe word timestamps, no Whisper re-run
-            words = unit.out_dir / f"{src.prefix}transcribe_transcript_words.csv"
-            cmd += ["--words", str(words)]
+            cmd += ["--words", str(stored_table(src, unit, "transcribe", "transcript_words"))]
         return cmd
     if src.package == "word2psy":
         return [PY, "-m", "word2psy.cli", model, *unit.inputs,
@@ -1281,14 +1298,22 @@ def _run_batch_group(group: list, args) -> tuple[int, int, list]:
             return _run_group_individually(group, args)
         sid = unit.extra[unit.extra.index("--stimulus-id") + 1] \
             if "--stimulus-id" in unit.extra else unit.id
-        rows.append({"path": unit.inputs[0], "stimulus_id": sid, "output": str(rel)})
+        row = {"path": unit.inputs[0], "stimulus_id": sid, "output": str(rel)}
+        # each file's own stored producer table (aud2psy >= 0.24.0 manifest columns)
+        if m in TURN_READERS:
+            row["speakers"] = str(stored_table(s, unit, "diarize", "speakers"))
+        if m == "speech_rate":
+            row["words"] = str(stored_table(s, unit, "transcribe", "transcript_words"))
+        rows.append(row)
 
     if not rows:
         print(f"  {label} SKIP: no inputs present ({len(missing)} missing)")
         return 0, len(group), [f"{label} (missing inputs)"]
 
     cmd = [PY, "-m", "aud2psy.cli", model, "--inputs-from", str(manifest),
-           "-o", str(root), "--hop", str(GRID_HOP), *_speech_gate_args(src, model)]
+           "-o", str(root), "--hop", str(GRID_HOP)]
+    if model in SPEECH_GATED:
+        cmd += ["--speech-gate", SPEECH_GATE]
     if args.dry_run:  # before the manifest write: a dry run writes nothing
         print(f"  [batch] {label}: {len(rows)} units in ONE invocation "
               f"(model loads once)\n      {' '.join(cmd)}")
@@ -1296,7 +1321,7 @@ def _run_batch_group(group: list, args) -> tuple[int, int, list]:
 
     manifest.parent.mkdir(parents=True, exist_ok=True)
     with open(manifest, "w", newline="") as f:
-        w = _csv.DictWriter(f, ["path", "stimulus_id", "output"])
+        w = _csv.DictWriter(f, list(rows[0]))
         w.writeheader()
         w.writerows(rows)
 
