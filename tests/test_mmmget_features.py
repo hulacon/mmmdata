@@ -7,6 +7,7 @@ inputs (with checkpoints) and per-model null semantics.
 """
 
 import json
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -155,6 +156,41 @@ def test_item_time_resolved_keeps_its_coordinate(env):
     df = mmmget.features("apple", model="loudness", stimulus_set="twp1000")
     assert list(df.index.names) == ["stimulus_id", "time"] and len(df) == 2
     assert df.attrs["mmmget"]["coordinates"] == ["time"]
+
+
+def test_item_long_layout_is_the_stores_own_rows(env, tmp_path):
+    store = F.store_dir()
+    # img02 has no gist_1 row at all; img01's gist_1 is a NaN row
+    _group(store, "shared1000_sparse", _rows("img01", "gist", {"gist_0": 0.1, "gist_1": np.nan})
+           + _rows("img02", "gist", {"gist_0": 0.3}))
+    long = mmmget.features(model="gist", stimulus_set="shared1000", group="shared1000_sparse", layout="long")
+    assert list(long.columns) == ["stimulus_id", "feature", "value"] and len(long) == 3
+    assert not ((long["stimulus_id"] == "img02") & (long["feature"] == "gist_1")).any()  # absent, not NaN
+    wide = mmmget.features(model="gist", stimulus_set="shared1000", group="shared1000_sparse")
+    assert np.isnan(wide.loc["img02", "gist_1"])  # the wide form cannot tell the two apart
+    assert mmmget.provenance_records()[-2]["layout"] == "long"
+
+
+def test_item_long_layout_keeps_a_coordinate_that_never_varies(env):
+    # one chunk per caption: the wide form drops chunk_idx, the long form keeps it
+    long = mmmget.features(model="fasttext", stimulus_set="shared1000", group="shared1000_caption_chunks",
+                           layout="long")
+    assert list(long.columns) == ["stimulus_id", "chunk_idx", "feature", "value"]
+    assert long["chunk_idx"].tolist() == [0, 0]
+    wide = mmmget.features(model="fasttext", stimulus_set="shared1000", group="shared1000_caption_chunks")
+    assert list(wide.index.names) == ["stimulus_id"]
+
+
+def test_item_long_layout_refuses_repeats_other_grains_and_unknown_layouts(env):
+    store = F.store_dir()
+    rows = _rows("img01", "gist", {"gist_0": 0.1})
+    _group(store, "shared1000_twice", rows + rows)
+    with pytest.raises(ValueError, match="more than one row"):
+        mmmget.features(model="gist", stimulus_set="shared1000", group="shared1000_twice", layout="long")
+    with pytest.raises(TypeError, match="layout='long' is for grain='item'"):
+        mmmget.features(env.tb, model="gist", layout="long")
+    with pytest.raises(ValueError, match="layout 'tall'"):
+        mmmget.features(model="gist", stimulus_set="shared1000", layout="tall")
 
 
 def test_item_unknown_id_is_loud(env):
@@ -361,19 +397,38 @@ def test_tr_untimed_images_shifted_by_default(env):
 
 def test_tr_unshifted_is_recorded_non_standard(env):
     _bold(env.tb.events, 20)
-    with pytest.warns(UserWarning, match="not the standard HRF shift"):
+    with pytest.warns(UserWarning, match="do not include the standard HRF shift"):
         df = mmmget.features(env.tb, model="gist", grain="TR", delays=0)
     assert df["gist_0@d0"].iloc[6] == pytest.approx(0.1)
-    assert "not the standard HRF shift" in df.attrs["mmmget"]["non_standard"]
+    assert "do not include the standard HRF shift" in df.attrs["mmmget"]["non_standard"]
     assert mmmget.provenance_records()[-1]["standard"] is False
 
 
 def test_tr_fir_delays_give_one_block_each(env):
     _bold(env.tb.events, 20)
-    with pytest.warns(UserWarning):
-        df = mmmget.features(env.tb, model="gist", grain="TR", delays=[3, 4], feature="gist_0")
+    df = mmmget.features(env.tb, model="gist", grain="TR", delays=[3, 4], feature="gist_0")
     assert [c for c in df.columns if "@" in c] == ["gist_0@d3", "coverage@d3",
                                                    "gist_0@d4", "coverage@d4"]
+
+
+def test_tr_fir_holding_the_standard_delay_is_standard(env):
+    # An FIR whose delays include the standard shift (the encoding harness's 3-7) carries
+    # the standard column, so it is standard and does not warn.
+    _bold(env.tb.events, 20)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        df = mmmget.features(env.tb, model="gist", grain="TR", delays=[3, 4, 5, 6, 7])
+    assert df.attrs["mmmget"]["non_standard"] is None
+    assert df.attrs["mmmget"]["delays"] == [3, 4, 5, 6, 7]
+    assert mmmget.provenance_records()[-1]["standard"] is True
+
+
+def test_tr_fir_without_the_standard_delay_is_non_standard(env):
+    _bold(env.tb.events, 20)
+    with pytest.warns(UserWarning, match="do not include the standard HRF shift"):
+        df = mmmget.features(env.tb, model="gist", grain="TR", delays=[4, 5])
+    assert "[4, 5]" in df.attrs["mmmget"]["non_standard"]
+    assert mmmget.provenance_records()[-1]["standard"] is False
 
 
 def test_tr_gridded_word_frames_stop_at_the_word_offset(env, tmp_path):
