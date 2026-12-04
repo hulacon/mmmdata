@@ -3,8 +3,8 @@
 A selection names events by film, by event type, or by stimulus id. Each
 getter applies it on its own index:
 
-* **trial-indexed** data (``features(grain="trial")``, and ``betas()`` when
-  it exists) keeps the selected trials;
+* **trial-indexed** data (``features(grain="trial")``, ``betas()``) keeps
+  the selected trials;
 * **TR-indexed** data (``features(grain="TR")``, ``confounds()``, a BOLD
   series you load yourself) keeps the volumes of each selected event's window,
   on the BOLD clock. Brain data is never moved: the window is.
