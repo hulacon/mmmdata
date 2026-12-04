@@ -162,8 +162,8 @@ def test_table_without_parameter_record_is_refused(campaign, tmp_path, monkeypat
 def test_other_cells_need_only_a_sidecar(campaign, table, tmp_path):
     frames, video, cues, images = _cells(campaign, tmp_path)
     soundtrack = campaign.Source("movies", "audio", "aud2psy", "", True, "films", lambda: [video])
-    _sidecar(campaign.stem_for(soundtrack, video, "egemaps"), extractor="aud2psy")  # no framing
-    assert campaign.is_done(soundtrack, video, "egemaps")
+    _sidecar(campaign.stem_for(soundtrack, video, "loudness"), extractor="aud2psy")  # no framing
+    assert campaign.is_done(soundtrack, video, "loudness")
     _sidecar(campaign.stem_for(cues, images, "clip"), type_="image_folder")
     assert campaign.is_done(cues, images, "clip")
 
@@ -185,5 +185,5 @@ def test_a_cell_below_a_psytwill_battery_floor_is_not_done(campaign, tmp_path):
     # a model the battery does not admit is not judged by it
     stem = campaign.stem_for(still, images, "phonetics")
     stem.with_suffix(".meta.json").write_text(json.dumps(
-        {"extractor": "aud2psy", "extractor_version": "0.1.0", "models": {"phonetics": {}}}))
+        {"extractor": "aud2psy", "extractor_version": "0.1.0", "models": {"phonetics": {"speech_gate": "diarize"}}}))
     assert campaign.is_done(still, images, "phonetics")
