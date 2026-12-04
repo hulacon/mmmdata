@@ -5,6 +5,7 @@ the lab's standards come with the data:
 
     import mmmget
 
+    mmmget.files(dataset="<derivative>", subject="##", suffix="<suffix>")  # any BIDS file
     for run in mmmget.runs(subject="##", task="<label>"):   # catalog, QC applied
         design = mmmget.confounds(run, regime="<name>")      # registry regime
         ...
@@ -18,6 +19,10 @@ the lab's standards come with the data:
 
 and ``mmmview check <out_dir>`` confirms a results directory still meets the
 page contract and says which results lack standard provenance.
+
+Every getter finds its files through ``files()``, one query of the catalog
+(the dataset's BIDS index) by BIDS entities, so no getter builds a path by
+hand; ``file(run, dataset=..., **entities)`` is that query's single match.
 
 Each getter records what it was asked for (``provenance_records()``), and
 ``write_result`` stamps that record, with ``__version__``, into the result's
@@ -38,6 +43,7 @@ confound regimes (D3).
 from ._version import __version__
 from .betas import Betas, betas
 from .catalog_runs import Run, runs
+from .catalog_files import ABSENT, file, files
 from .conditions import events
 from .confound_regimes import SelectedDesign, confounds
 from .selection import Selection, select
@@ -49,6 +55,7 @@ from .errors import OpenDecisionError, SourceNotConfigured
 
 __all__ = [
     "__version__",
+    "files", "file", "ABSENT",
     "runs", "Run",
     "confounds", "SelectedDesign",
     "features",

@@ -112,7 +112,11 @@ PRESENTED: dict[str, Presented] = {
 
 def store_dir() -> Path:
     """The feature store: ``[mmmget] stimulus_features_dir``, else
-    ``<paths.output_dir>/stimuli_features/psytwill``."""
+    ``<paths.output_dir>/stimuli_features/psytwill``.
+
+    Config-keyed, not a ``files()`` query: the store is one parquet per
+    feature group, keyed by group name and stimulus id, with no BIDS entities
+    for the catalog to index (Contract B, not A)."""
     cfg = _config.config()
     override = _config.mmmget_section(cfg).get("stimulus_features_dir")
     path = Path(override) if override else (
@@ -316,6 +320,8 @@ def _wide(df: pd.DataFrame, index: list[str]) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 def _registry(root: Path, stimulus_set: str) -> pd.DataFrame:
+    # Not a files() query: the registry is one table per stimulus set under
+    # stimuli/, keyed by set name; nothing in it is BIDS-named.
     path = root / REGISTRY_DIR / f"{stimulus_set}.tsv"
     if not path.exists():
         raise FileNotFoundError(f"stimulus registry table missing: {path}")
@@ -435,21 +441,24 @@ def _run_events(source: Any, trial_type, root: Path) -> tuple[pd.DataFrame, pd.D
     return events, resolve_events(events, root, where), where, wanted
 
 
-def bold_grid(events_path: Path | str) -> tuple[int, float]:
-    """``(n_volumes, TR)`` of the BOLD run an events file belongs to: the raw
-    BOLD beside it (its header's volume count; ``RepetitionTime`` from its
-    JSON sidecar, else the header). The grid the composed trees span too."""
-    ev = Path(events_path)
-    bold = ev.with_name(ev.name.replace("_events.tsv", "_bold.nii.gz"))
-    if not bold.exists():
-        raise SourceNotConfigured(f"no BOLD beside {ev.name} ({bold}): the TR grain "
-                                  "needs the run's volume count and TR")
+def bold_grid(run: Any, bids_root: Path | str | None = None) -> tuple[int, float]:
+    """``(n_volumes, TR)`` of a run: its raw BOLD, found by the run's entities
+    in the catalog (its header's volume count; ``RepetitionTime`` from the JSON
+    sidecar beside it, else the header). The grid the composed trees span too."""
+    from . import catalog_files as _files
+
+    try:
+        bold = _files.file(run, "raw", bids_root=bids_root, suffix="bold", ext=".nii.gz",
+                           datatype="func")
+    except LookupError as exc:
+        raise SourceNotConfigured(f"{exc}: the TR grain needs the run's raw BOLD "
+                                  "(its volume count and TR)") from None
     import nibabel as nib
 
     img = nib.load(str(bold))
     n_vol = int(img.shape[-1])
-    side = bold.with_name(bold.name.replace(".nii.gz", ".json"))
-    tr = (float(json.loads(side.read_text())["RepetitionTime"]) if side.exists()
+    side = _files.sidecar(bold)
+    tr = (float(json.loads(side.read_text())["RepetitionTime"]) if side is not None
           else float(img.header.get_zooms()[-1]))
     return n_vol, tr
 
@@ -486,7 +495,7 @@ def _tr_grain(source: Any, model: str, chosen: dict[str, str], feats, trial_type
             f"event here {sets}; a TR mixes no two stimulus sets. Pass trial_type= "
             "to choose one")
     sset, kind, sub, g = resolved[0]
-    n_vol, tr = bold_grid(source.events)
+    n_vol, tr = bold_grid(source, bids_root)
     per_tr = tr / _tr.W
     if abs(per_tr - round(per_tr)) > 1e-6:
         raise ValueError(f"TR {tr} s is not a whole number of {_tr.W} s bins")

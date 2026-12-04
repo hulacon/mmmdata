@@ -169,7 +169,7 @@ class Selection:
         from .stimulus_features import bold_grid
 
         ev = self.events(run, bids_root)
-        n_vol, tr = bold_grid(run.events)
+        n_vol, tr = bold_grid(run, bids_root)
         shift = shift_seconds()
         win = event_windows(ev["onset"], ev["duration"], tr, n_vol, shift, self.buffer_s)
         out = pd.concat([ev, win], axis=1)

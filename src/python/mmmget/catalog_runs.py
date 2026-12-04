@@ -26,6 +26,7 @@ from neuroimaging.qc_dashboard import (
 )
 
 from . import _config
+from . import catalog_files as _files
 from .provenance import record
 
 
@@ -78,14 +79,8 @@ def _run_int(run: int | str | None) -> Optional[int]:
 
 _RUN_LABEL = re.compile(r"_run-([^_]+)_")
 
-#: How the raw dataset's root may be spelled in ``dataset_relpath``.
-RAW_RELPATHS = (None, "", ".")
-
-
-def _abs(bids_root: Path, row: dict) -> Path:
-    rel = row["dataset_relpath"]
-    base = bids_root if rel in RAW_RELPATHS else bids_root / rel
-    return base / row["path"]
+RAW_RELPATHS = _files.RAW_RELPATHS
+_abs = _files.absolute
 
 
 def _pick(rows: list[dict], what: str, key: tuple, **want: Any) -> Optional[dict]:
@@ -102,18 +97,8 @@ def _pick(rows: list[dict], what: str, key: tuple, **want: Any) -> Optional[dict
 def _check_filters(db: Path, deriv: str, filters: dict[str, Any]) -> None:
     """An empty result from a label the dataset does not have is a typo,
     not an answer: name the label and the ones that exist."""
-    for col, value in filters.items():
-        if value is None:
-            continue
-        _, rows = catalog.run_select(
-            db, f'SELECT DISTINCT "{col}" AS v FROM files '
-                "WHERE dataset_relpath = ? AND datatype = 'func' "
-                f'AND "{col}" IS NOT NULL ORDER BY 1', [deriv])
-        known = [r["v"] for r in rows]
-        if value not in known:
-            raise LookupError(
-                f"{col}={value!r} does not occur in {deriv} (catalog {db}); "
-                f"known values: {known}")
+    plain, extra = _files._normalise(db, filters)
+    _files.check_labels(db, [deriv], plain, extra, within={"datatype": "func"})
 
 
 def _latest_run_level(history: list[dict]) -> Optional[dict]:
@@ -201,20 +186,9 @@ def runs(
     run_i = _run_int(run)
     filters = {"sub": sub, "ses": ses, "task": task, "run": run_i}
 
-    # the raw dataset's root has more than one spelling (RAW_RELPATHS)
-    where = ["(dataset_relpath IN (?, '.', '') OR dataset_relpath IS NULL)",
-             "datatype = 'func'", "task IS NOT NULL"]
-    params: list[Any] = [deriv]
-    for col, value in filters.items():
-        if value is not None:
-            where.append(f'"{col}" = ?')
-            params.append(value)
-    _, rows = catalog.run_select(
-        db,
-        'SELECT dataset_relpath, sub, ses, task, run, space, res, hemi, "desc", '
-        "suffix, ext, path FROM files WHERE " + " AND ".join(where),
-        params,
-    )
+    # one BIDS query (files.query) over the variant's tree and the raw dataset
+    plain, extra = _files._normalise(db, {**filters, "datatype": "func"})
+    rows = [r for r in _files.query(db, [deriv, "."], plain, extra) if r["task"] is not None]
 
     groups: dict[tuple, list[dict]] = {}
     for r in rows:

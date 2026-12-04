@@ -8,6 +8,7 @@ inputs (with checkpoints) and per-model null semantics.
 
 import json
 import warnings
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -127,9 +128,8 @@ def env(tmp_path, monkeypatch):
         f'[paths]\nbids_project_dir = "{bids}"\noutput_dir = "{bids / "derivatives"}"\n')
     monkeypatch.setenv("MMMDATA_CONFIG_DIR", str(cfg))
     mmmget.reset_provenance()
-    run = lambda p: SimpleNamespace(events=p)  # noqa: E731
-    return SimpleNamespace(bids=bids, store=store, tb=run(tb), ret=run(ret),
-                           nat_enc=run(nat_enc), nat_ret=run(nat_ret))
+    return SimpleNamespace(bids=bids, store=store, tb=_run(tb), ret=_run(ret),
+                           nat_enc=_run(nat_enc), nat_ret=_run(nat_ret))
 
 
 # --- item grain -----------------------------------------------------------
@@ -369,13 +369,47 @@ def test_tr_mean_is_over_defined_bins_and_shifts_the_stimulus_later():
 TR = 1.5
 
 
-def _bold(events, n_vol):
-    import nibabel as nib
+def _entities(events):
+    """sub/ses/task/run of an events file's name."""
+    stem = Path(events).name.removesuffix("_events.tsv")
+    return stem, dict(e.split("-", 1) for e in stem.split("_"))
 
-    bold = events.with_name(events.name.replace("_events.tsv", "_bold.nii.gz"))
+
+def _run(events):
+    """A run handle for an events file: its entities, and the file."""
+    _, e = _entities(events)
+    return SimpleNamespace(subject=e["sub"], session=e.get("ses"), task=e["task"],
+                           run=e.get("run"), events=events)
+
+
+def _bold(events, n_vol):
+    """The run's raw BOLD and sidecar where BIDS puts them, catalogued: the
+    TR grain finds a run's BOLD by its entities, never beside its events."""
+    import duckdb
+    import nibabel as nib
+    from mmmget import _config
+
+    from tests.mmmget_fixtures import add_rows, index_tree
+
+    bids = _config.bids_root()
+    stem, e = _entities(events)
+    rel = Path(f"sub-{e['sub']}") / f"ses-{e['ses']}" / "func" / f"{stem}_bold.nii.gz"
+    bold = bids / rel
+    bold.parent.mkdir(parents=True, exist_ok=True)
     nib.save(nib.Nifti1Image(np.zeros((2, 2, 2, n_vol), np.float32), np.eye(4)), bold)
     bold.with_name(bold.name.replace(".nii.gz", ".json")).write_text(
         json.dumps({"RepetitionTime": TR}))
+    db = bids / "inventory" / "catalog.duckdb"
+    if not db.exists():
+        index_tree(bids)
+        return
+    con = duckdb.connect(str(db))
+    con.execute("DELETE FROM files WHERE path = ?", [rel.as_posix()])
+    con.close()
+    add_rows(db, [dict(dataset_relpath=".", sub=e["sub"], ses=e["ses"], datatype="func",
+                       task=e["task"], run=int(e["run"]) if "run" in e else None,
+                       space=None, res=None, hemi=None, desc=None, suffix="bold",
+                       ext=".nii.gz", path=rel.as_posix())])
 
 
 def test_tr_untimed_images_shifted_by_default(env):
@@ -435,7 +469,7 @@ def test_tr_gridded_word_frames_stop_at_the_word_offset(env, tmp_path):
     ev = _tsv(env.tb.events.with_name("sub-01_ses-01_task-enc_run-02_events.tsv"), [
         dict(onset=9.0, duration=0.5, trial_type="word", word="apple", voice="nova", itmno=1)])
     _bold(ev, 20)
-    df = mmmget.features(SimpleNamespace(events=ev), model="loudness", grain="TR")
+    df = mmmget.features(_run(ev), model="loudness", grain="TR")
     assert df["rms@d3"].iloc[9] == pytest.approx(0.1)  # the 0.5 s frame fell after the word
     p = df.attrs["mmmget"]["placement"]
     assert p["stamp"] == "start" and p["frames_placed"] == 1 and p["frames_dropped"] == 1
@@ -515,6 +549,16 @@ def test_tr_text_only_model_is_refused(env):
         mmmget.features(env.tb, model="caption", grain="TR")
 
 
-def test_tr_needs_the_bold_beside_the_events(env):
-    with pytest.raises(mmmget.SourceNotConfigured, match="no BOLD beside"):
+def test_tr_needs_the_runs_catalogued_raw_bold(env):
+    from tests.mmmget_fixtures import index_tree
+
+    # a BOLD on disk beside the events, but not catalogued, is not found
+    bold = env.tb.events.with_name(env.tb.events.name.replace("_events.tsv", "_bold.nii.gz"))
+    bold.write_bytes(b"")
+    index_tree(env.bids)
+    import duckdb
+    con = duckdb.connect(str(env.bids / "inventory" / "catalog.duckdb"))
+    con.execute("DELETE FROM files WHERE suffix = 'bold'")
+    con.close()
+    with pytest.raises(mmmget.SourceNotConfigured, match="needs the run's raw BOLD"):
         mmmget.features(env.tb, model="gist", grain="TR")
