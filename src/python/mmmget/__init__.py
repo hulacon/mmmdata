@@ -13,6 +13,7 @@ the lab's standards come with the data:
     tr = mmmget.features(run, model="<model>", grain="TR")   # per volume, HRF-shifted (@d3)
     film = mmmget.select(film="<stimulus_id>")              # one selection, every getter
     mmmget.features(run, model="<model>", grain="TR", select=film)  # the film's volumes
+    b = mmmget.betas(run, variant="fmriprep")                # GLMsingle TYPED, one row per trial
     mmmget.write_result(table, spec, out_dir, "<stem>")      # mmmview-valid + provenance
 
 and ``mmmview check <out_dir>`` confirms a results directory still meets the
@@ -27,11 +28,15 @@ are recorded as non-standard.
 Where a standard is not decided yet the getter raises
 :class:`~mmmget.errors.OpenDecisionError` naming the decision, rather than
 guessing: ``events(run, scheme=...)`` (where condition definitions live).
+Where the standard input does not exist yet the getter raises
+:class:`~mmmget.errors.SourceNotConfigured` naming it, rather than falling
+back: ``betas(run)`` (the nordic TYPED fit, decision F8).
 ``confounds(run, regimes="standard")`` returns the lab's comparison set of
 confound regimes (D3).
 """
 
 from ._version import __version__
+from .betas import Betas, betas
 from .catalog_runs import Run, runs
 from .conditions import events
 from .confound_regimes import SelectedDesign, confounds
@@ -47,6 +52,7 @@ __all__ = [
     "runs", "Run",
     "confounds", "SelectedDesign",
     "features",
+    "betas", "Betas",
     "select", "Selection",
     "roi", "ROI",
     "events",
