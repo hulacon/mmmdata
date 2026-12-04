@@ -166,3 +166,24 @@ def test_other_cells_need_only_a_sidecar(campaign, table, tmp_path):
     assert campaign.is_done(soundtrack, video, "egemaps")
     _sidecar(campaign.stem_for(cues, images, "clip"), type_="image_folder")
     assert campaign.is_done(cues, images, "clip")
+
+
+def test_a_cell_below_a_psytwill_battery_floor_is_not_done(campaign, tmp_path):
+    # battery 0.7: faces < viz2psy 0.21.0 is another detector under the same checkpoint
+    battery = pytest.importorskip("psytwill.battery")
+    if not hasattr(battery, "version_key"):
+        pytest.skip("installed psytwill declares no battery floors (< 0.90.0)")
+    images = campaign.Unit(id="all", out_dir=tmp_path / "shared1000", inputs=["a.png"])
+    still = campaign.Source("shared1000", "image", "viz2psy", "", True, "stills", lambda: [images])
+    stem = campaign.stem_for(still, images, "faces")
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    meta = {"schema_version": "1.2", "extractor": "viz2psy", "input": {"type": "images"},
+            "models": {"faces": {"checkpoint": "opencv_zoo/face_detection_yunet_2023mar"}}}
+    for version, done in (("0.8.0", False), (None, False), ("0.21.0", True), ("0.24.0", True)):
+        stem.with_suffix(".meta.json").write_text(json.dumps({**meta, "extractor_version": version}))
+        assert campaign.is_done(still, images, "faces") is done, version
+    # a model the battery does not admit is not judged by it
+    stem = campaign.stem_for(still, images, "phonetics")
+    stem.with_suffix(".meta.json").write_text(json.dumps(
+        {"extractor": "aud2psy", "extractor_version": "0.1.0", "models": {"phonetics": {}}}))
+    assert campaign.is_done(still, images, "phonetics")
