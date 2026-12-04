@@ -11,6 +11,8 @@ the lab's standards come with the data:
     v1 = mmmget.roi("##", "schaefer400-7:LH_Vis_1")
     trials = mmmget.features(run, model="<model>")           # one row per stimulus event
     tr = mmmget.features(run, model="<model>", grain="TR")   # per volume, HRF-shifted (@d3)
+    film = mmmget.select(film="<stimulus_id>")              # one selection, every getter
+    mmmget.features(run, model="<model>", grain="TR", select=film)  # the film's volumes
     mmmget.write_result(table, spec, out_dir, "<stem>")      # mmmview-valid + provenance
 
 and ``mmmview check <out_dir>`` confirms a results directory still meets the
@@ -32,7 +34,8 @@ confound regimes (D3).
 from ._version import __version__
 from .catalog_runs import Run, runs
 from .conditions import events
-from .confound_regimes import confounds
+from .confound_regimes import SelectedDesign, confounds
+from .selection import Selection, select
 from .stimulus_features import features
 from .provenance import provenance_records, reset_provenance
 from .results import provenance_block, write_result
@@ -42,8 +45,9 @@ from .errors import OpenDecisionError, SourceNotConfigured
 __all__ = [
     "__version__",
     "runs", "Run",
-    "confounds",
+    "confounds", "SelectedDesign",
     "features",
+    "select", "Selection",
     "roi", "ROI",
     "events",
     "write_result", "provenance_block",
