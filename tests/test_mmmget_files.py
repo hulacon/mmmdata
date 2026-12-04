@@ -105,6 +105,13 @@ class TestErrors:
         with pytest.raises(LookupError, match=r"task='memroy' does not occur.*\['memory', 'rest'\]"):
             mmmget.files(dataset="fmriprep", task="memroy")
 
+    def test_a_typo_in_a_list_is_an_error_even_beside_a_real_label(self, bids):
+        with pytest.raises(LookupError, match="run=33 does not occur"):
+            mmmget.files(dataset="fmriprep", run=[1, 33])
+        _with_extra_entities(bids)
+        with pytest.raises(LookupError, match="arm='rec' does not occur"):
+            mmmget.files(dataset="glm", arm=["enc", "rec"])
+
     def test_real_labels_that_never_meet_are_an_empty_answer(self, bids):
         df = mmmget.files(dataset="fmriprep", task="rest", run=2)
         assert df.empty and list(df.columns[:2]) == ["dataset", "path"]
@@ -160,6 +167,11 @@ class TestRunHandle:
         rs = mmmget.runs(subject="01", task="memory", include_excluded=True)
         df = mmmget.files(rs, dataset="raw", suffix="events")
         assert df["run"].tolist() == [1, 2, 3]
+
+    def test_no_handles_is_an_empty_answer(self, bids):
+        df = mmmget.files([], dataset="raw", suffix="events")
+        assert df.empty and list(df.columns) == ["dataset", "path"]
+        assert mmmget.provenance_records()[-1]["n_sources"] == 0
 
     def test_an_entity_given_twice_through_the_handle_is_refused(self, bids):
         (r,) = mmmget.runs(subject="01", task="memory", run=1)

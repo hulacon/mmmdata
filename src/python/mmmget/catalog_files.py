@@ -389,6 +389,12 @@ def files(source: Any = None, /, dataset: str | Sequence[str] | None = None, *,
         hit = query(db, datasets, plain, extra)
         if not hit:
             check_labels(db, datasets, plain, extra)
+        else:
+            # one real label in a list can carry hits past a typo beside it
+            lists = {k: v for k, v in plain.items() if isinstance(v, list)}
+            xlists = {k: v for k, v in extra.items() if isinstance(v, list)}
+            if lists or xlists:
+                check_labels(db, datasets, lists, xlists)
         rows += hit
         asked.append((plain, extra))
 
@@ -399,7 +405,9 @@ def files(source: Any = None, /, dataset: str | Sequence[str] | None = None, *,
             seen.add(key)
             uniq.append(r)
     df = _frame(uniq, root, columns(db))
-    show = {k: (repr(v) if v is ABSENT else v) for k, v in {**asked[0][0], **asked[0][1]}.items()
+    # an empty list of run handles (runs() selected nothing) is an empty answer
+    first = asked[0] if asked else _normalise(db, entities)
+    show = {k: (repr(v) if v is ABSENT else v) for k, v in {**first[0], **first[1]}.items()
             if k not in ("sub", "ses", "task", "run") or source is None}
     info = {"catalog": str(db), "catalog_swept_at": swept,
             "dataset": datasets, "query": show or None}
