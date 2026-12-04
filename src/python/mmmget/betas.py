@@ -49,7 +49,8 @@ from core import catalog
 from neuroimaging.constants import DEFAULT_SPACE
 
 from . import _config
-from .catalog_runs import _abs, _run_int, split_space
+from . import catalog_files as _files
+from .catalog_runs import _abs, split_space
 from .errors import SourceNotConfigured
 from .provenance import record
 
@@ -119,21 +120,11 @@ def _runs(source: Any) -> list:
 
 
 def _fit_rows(db: Path, tree: str, run: Any) -> list[dict]:
-    sub = catalog.bare_label(run.subject, "sub-")
-    ses = catalog.bare_label(run.session, "ses-")
-    run_i = _run_int(run.run)
-    where = ["dataset_relpath = ?", "sub = ?", "ses = ?", "task = ?", "suffix = 'betas'",
-             "\"desc\" = ?"]
-    params: list[Any] = [tree, sub, ses, run.task, DESC]
-    if run_i is None:
-        where.append("run IS NULL")
-    else:
-        where.append("run = ?")
-        params.append(run_i)
-    _, rows = catalog.run_select(
-        db, "SELECT dataset_relpath, space, res, ext, path FROM files WHERE "
-        + " AND ".join(where), params)
-    return rows
+    """The run's TYPED betas files in *tree* (one BIDS query, files.query).
+    An uncatalogued tree gives no rows, so the caller can name the missing fit."""
+    ents = _files._source_entities(run)
+    plain, extra = _files._normalise(db, {**ents, "suffix": "betas", "desc": DESC})
+    return _files.query(db, [tree], plain, extra)
 
 
 def _no_fit(variant: str, tree: str, db: Path) -> SourceNotConfigured:
@@ -231,9 +222,7 @@ def betas(
     db = catalog.catalog_path(root)
     swept = (catalog.check_root(db, root) or {}).get("started_at")
     tree = BETAS_DIRS[variant]
-    _, n = catalog.run_select(
-        db, "SELECT count(*) AS n FROM files WHERE dataset_relpath = ? AND suffix = 'betas'", [tree])
-    if not n or not n[0]["n"]:
+    if not _files.query(db, [tree], *_files._normalise(db, {"suffix": "betas", "desc": DESC})):
         raise _no_fit(variant, tree, db)
 
     gray = space == GRAYORDINATE_SPACE

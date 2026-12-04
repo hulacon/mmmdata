@@ -24,6 +24,7 @@ from neuroimaging.atlas import get_roi_index, load_schaefer_atlas
 from neuroimaging.constants import DEFAULT_SPACE
 
 from . import _config
+from . import catalog_files as _files
 from .provenance import record
 from .catalog_runs import split_space
 from .errors import SourceNotConfigured
@@ -60,6 +61,8 @@ def _schaefer(subject, name, n_rois, networks, region, space, cfg) -> ROI:
         raise SourceNotConfigured(
             f"{name}: Schaefer parcels exist only in {SCHAEFER_SPACE} (a "
             f"template atlas); no projection into {space!r} is built")
+    # Config-keyed, not a files() query: template atlases carry no subject
+    # entities and the catalog indexes no files under derivatives/atlases.
     atlases = Path(_config.mmmget_section(cfg).get(
         "atlases_dir", Path(cfg["paths"]["output_dir"]) / "atlases"))
     path, labels = load_schaefer_atlas(n_rois=n_rois, networks=networks,
@@ -103,20 +106,18 @@ def _hipp(subject, name, region, space, cfg) -> ROI:
     root = _config.bids_root()
     db = catalog.catalog_path(root)
     catalog.check_root(db, root)
-    _, rows = catalog.run_select(
-        db,
-        "SELECT dataset_relpath, path FROM files WHERE dataset_relpath = ? "
-        "AND sub = ? AND \"desc\" = ? AND suffix = 'dseg' AND hemi = ? "
-        "AND ext = '.nii.gz' AND space IS NOT DISTINCT FROM ? "
-        "AND res IS NOT DISTINCT FROM ?",
-        [src["dataset"], sub, src["desc"], hemi_label[0], cat_space, cat_res],
-    )
+    ABSENT = _files.ABSENT
+    plain, extra = _files._normalise(db, dict(
+        sub=sub, desc=src["desc"], suffix="dseg", hemi=hemi_label[0], ext=".nii.gz",
+        space=ABSENT if cat_space is None else cat_space,
+        res=ABSENT if cat_res is None else cat_res))
+    rows = _files.query(db, _files.resolve_datasets(db, src["dataset"]), plain, extra)
     if len(rows) != 1:
         found = ", ".join(Path(r["path"]).name for r in rows) or "none"
         raise SourceNotConfigured(
             f"{name}: expected one desc-{src['desc']} hemi-{hemi_label[0]} dseg "
             f"for sub-{sub} in {src['dataset']} (catalog {db}); found {found}")
-    path = root / rows[0]["dataset_relpath"] / rows[0]["path"]
+    path = _files.absolute(root, rows[0])
     return ROI(name=name, subject=sub, space=space, path=path,
                index=int(labels[subfield]),
                source=f"{src['dataset']} desc-{src['desc']}")
