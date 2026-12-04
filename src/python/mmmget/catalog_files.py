@@ -426,7 +426,7 @@ def file(source: Any = None, /, dataset: str | Sequence[str] | None = None, *,
     who = "" if source is None else describe_source(source) + " "
     if df.empty:
         raise LookupError(f"no file matches {who}{what} in {df.attrs['mmmget']['dataset'] or 'the catalog'}")
-    differ = [c for c in df.columns if c != "path" and df[c].astype(str).nunique() > 1]
+    differ = [c for c in df.columns if c != "path" and df[c].nunique(dropna=False) > 1]
     names = ", ".join(Path(p).name for p in df["path"].head(6))
     raise LookupError(f"{len(df)} files match {who}{what}: {names}. They differ in {differ}; "
                       "filter on one of those")
