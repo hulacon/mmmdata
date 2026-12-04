@@ -33,6 +33,7 @@ import argparse
 import csv
 import io
 import re
+import subprocess
 import sys
 import unicodedata
 from collections import Counter, defaultdict
@@ -50,8 +51,10 @@ try:
     from core.config import load_config
     _config = load_config(config_dir=_REPO_ROOT / "config")
     BIDS_ROOT = Path(_config["paths"]["bids_project_dir"])
+    STIMFEAT_ENV = _config["paths"].get("stimfeat_env")
 except Exception:
     BIDS_ROOT = Path("/gpfs/projects/hulacon/shared/mmmdata")
+    STIMFEAT_ENV = None
 
 STIM_DIR = BIDS_ROOT / "stimuli"
 REGISTRY_DIR = STIM_DIR / "stimulus_registry"
@@ -187,6 +190,28 @@ def movie_schedule_path(mov: Path) -> Path:
         f"{', '.join(MOVIE_SCHEDULE_NAMES)}; export the Google Sheet there.")
 
 
+def video_seconds(path: Path) -> str:
+    """A video file's container duration, as ffprobe prints it (seconds).
+
+    The string is kept verbatim so a rebuild reproduces the table byte for
+    byte. ffprobe comes from the stimfeat env named in the mmmdata config.
+    """
+    if not STIMFEAT_ENV:
+        sys.exit("ERROR: no paths.stimfeat_env in the mmmdata config, so there is "
+                 "no ffprobe to measure the movie files with. Fix: set it in "
+                 "config/base.toml or local.toml.")
+    ffprobe = Path(STIMFEAT_ENV) / "bin" / "ffprobe"
+    if not ffprobe.exists():
+        sys.exit(f"ERROR: ffprobe not found at {ffprobe}. Fix: point "
+                 f"paths.stimfeat_env at an env that has it.")
+    out = subprocess.run(
+        [str(ffprobe), "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", str(path)],
+        check=True, capture_output=True, text=True).stdout.strip()
+    float(out)  # a non-number is an error here, not a cell
+    return out
+
+
 def build_movies() -> tuple[list[str], list[list[str]]]:
     mov = STIM_DIR / "movies"
     videos = {f.name: norm_tokens(f.stem.replace(VIDEO_AFFIX, ""))
@@ -252,7 +277,8 @@ def build_movies() -> tuple[list[str], list[list[str]]]:
         rows.append([sid, canonical, "|".join(TITLE_VARIANTS.get(canonical, ())),
                      f"movie_files/{video}", f"movie_cues/{cue}",
                      f"movie_annotations/{annot}" if annot else "",
-                     styles[key], f"{dur[0]:g}"])
+                     styles[key], f"{dur[0]:g}",
+                     video_seconds(mov / "movie_files" / video)])
 
     unmatched = set(annots) - {r[5].split("/", 1)[1] for r in rows if r[5]}
     unexpected = {f for f in unmatched
@@ -262,7 +288,7 @@ def build_movies() -> tuple[list[str], list[list[str]]]:
                  f"{sorted(unexpected)}")
 
     header = ["stimulus_id", "movie_name", "movie_name_variants", "video_file",
-              "cue_file", "annotation_file", "style", "duration_s"]
+              "cue_file", "annotation_file", "style", "duration_s", "file_s"]
     return header, rows
 
 
@@ -438,6 +464,13 @@ asserts every events reference resolves).
 
 File-path columns are relative to the set's directory under `stimuli/`.
 
+In `movies.tsv`, `duration_s` is the task's routine length for the film
+(`mov_len` in the movie spreadsheet, the `movie_length` events column), and
+`file_s` is the video file's own length (ffprobe). They differ: a film whose
+file is shorter than its routine ended early and the screen stayed blank for
+the rest. What was shown is the shorter of the two, and that is the NATencoding
+`movie` event's `duration`; the routine's is in `routine_duration`.
+
 ## events→id rules (verified against all sub-03/04/05 events, 2026-08-17; NAT rule revised 2026-10-06)
 
 - **TB/FIN image trials:** `events.mmmId` → `shared1000.tsv` `mmmId`.
@@ -455,8 +488,9 @@ File-path columns are relative to the set's directory under `stimuli/`.
   from Fargo; the registry resolves it by an explicit alias, not by matching.
 - Two annotation files cover movies never shown in the experiment and are
   deliberately absent from the registry: Migration, Paddington.
-- `body-double`'s annotation is truncated: both levels stop at 171 s of a 267 s
-  film. Treat it as partial coverage wherever these are used as features.
+- `body-double`'s file is 171 s against a 267 s routine: participants saw
+  171 s of film and then a blank screen. Its annotation stops at 171 s too, so
+  it covers everything that was shown.
 """
 
 
