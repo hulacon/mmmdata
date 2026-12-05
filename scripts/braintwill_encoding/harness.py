@@ -15,10 +15,14 @@ Registers:
           (``functional_space/encoding.py``), so the film path is a refactor of those
           encoders, not a redesign. Groups are films. **ses-23 and ses-26 never enter**: only
           ``role == "alignment"`` rows are read, and a row from a held-out session is an
-          error even if a later table change gave it that role.
+          error even if a later table change gave it that role. Each showing's volumes (run,
+          window, cleaned series) are read through mmmget (``film_volumes``: ``runs()``,
+          ``select(trial_type="movie", buffer_s=6).windows()``, ``file()``) and must equal the
+          window table's, which keeps the roles and showings and is what the key hashes.
   tb-enc  each subject's TBencoding trials (ses-04–18) as GLMsingle TYPED betas on the same
-          89,820 grayordinates: fsaverage6 cortex from the surface refit, subcortex from the
-          MNI fit's cache; the hippocampus has no TB betas, so its columns are invalid here.
+          89,820 grayordinates, read through ``mmmget.betas(space="fsaverage6")``: fsaverage6
+          cortex from the surface refit, subcortex from the MNI fit; the hippocampus has no TB
+          betas, so its columns are invalid here.
           Betas are z-scored per column within each session; the six super-repeat images
           (shown in every session) are averaged within each session and the session's rows
           re-centred, so each contributes one
@@ -265,6 +269,97 @@ def alignment_rows(windows: pd.DataFrame, sub: str, films: list[str] | None = No
     return rows[rows["stimulus_id"].isin(films)]
 
 
+#: Whose preprocessing the cleaned series and the TB fits come from. The run handles carry only
+#: the events and raw BOLD here, which no variant changes; named so the read says which it is.
+VARIANT = "fmriprep"
+#: The film-time values (onset, play_s) the window table records and the events give must agree
+#: to this (s). The #91 reconversion rewrote the events, and some onsets now differ from the
+#: table's in the last float digit (~1e-13 s).
+FILM_TIME_TOL_S = 1e-6
+#: mmmget's window columns that pick the volumes read: they must equal the table's exactly.
+VOLUME_COLUMNS = ("start", "n", "repetition_time", "series")
+
+
+def check_film_volumes(rows: pd.DataFrame, got: pd.DataFrame) -> pd.DataFrame:
+    """``rows`` (window-table rows) with ``VOLUME_COLUMNS`` from ``got`` (mmmget's answer, one row
+    per showing keyed on sub, ses, run, stimulus_id) once the two agree.
+
+    The volumes must be equal and the film times equal to ``FILM_TIME_TOL_S``; anything else is
+    an error, never a silent pick. The table's onset and play_s are kept: the films register's
+    key hashes them (``response_provenance``), and a last-digit difference would change every
+    cached films score for no change in what is read.
+    """
+    key = ["sub", "ses", "run", "stimulus_id"]
+    if got.duplicated(key).any():
+        raise RuntimeError(f"mmmget gives a showing twice: {got.loc[got.duplicated(key), key].values.tolist()[:3]}")
+    m = rows[key].merge(got, on=key, how="left", indicator=True)
+    missing = m.loc[m["_merge"] != "both", key]
+    if len(missing):
+        raise RuntimeError(f"{len(missing)} film showings have no movie event through mmmget, "
+                           f"e.g. {missing.values.tolist()[:3]}")
+    bad = []
+    for c in VOLUME_COLUMNS:
+        ne = rows[c].to_numpy() != m[c].to_numpy()
+        if ne.any():
+            bad.append(f"{c} on {int(ne.sum())} showings (e.g. table {rows[c].to_numpy()[ne][0]!r}, "
+                       f"mmmget {m[c].to_numpy()[ne][0]!r})")
+    for c in ("onset", "play_s"):
+        d = np.abs(rows[c].to_numpy(float) - m[c].to_numpy(float))
+        if (d > FILM_TIME_TOL_S).any():
+            bad.append(f"{c} on {int((d > FILM_TIME_TOL_S).sum())} showings (max |diff| {d.max():.3g} s)")
+    if bad:
+        raise RuntimeError("film_windows.tsv disagrees with mmmget's windows: " + "; ".join(bad)
+                           + ". Rebuild the table (functional_space/films.py build); the films keys change")
+    out = rows.copy()
+    for c in VOLUME_COLUMNS:
+        out[c] = m[c].to_numpy().astype(rows[c].dtype)
+    return out
+
+
+def film_volumes(rows: pd.DataFrame, cleaned: Path, bids_root: Path | None = None) -> pd.DataFrame:
+    """``rows`` with each showing's volumes as mmmget gives them (``check_film_volumes``).
+
+    Each showing's run is a ``mmmget.runs()`` handle; a QC-excluded run is refused, not
+    dropped, so an exclusion fails loudly instead of shifting a score. Its window is
+    ``select(trial_type="movie", buffer_s=fm.BUFFER_S).windows(run)`` on the run's raw BOLD
+    grid, and its series is the cleaned tree's file for the run, found by entities
+    (``mmmget.file``) and kept relative to ``cleaned`` as the table records it.
+    """
+    import mmmget
+
+    cleaned = Path(cleaned)
+    root = mmmget._config.bids_root(bids_root)
+    dataset = cleaned.relative_to(root).as_posix()
+    sel = mmmget.select(trial_type="movie", buffer_s=fm.BUFFER_S)
+    got = []
+    for sub, g in rows.groupby("sub", sort=True):
+        handles = {(r.session, f"{int(r.run):02d}"): r
+                   for r in mmmget.runs(subject=sub, task=fm.TASK, variant=VARIANT,
+                                        include_excluded=True, bids_root=root)}
+        for ses, run in sorted(set(zip(g["ses"], g["run"]))):
+            h = handles.get((ses, run))
+            if h is None:
+                raise RuntimeError(f"sub-{sub} ses-{ses} run-{run}: not a {fm.TASK} run in mmmget.runs()")
+            if h.excluded:
+                raise RuntimeError(f"sub-{sub} ses-{ses} run-{run} is QC-excluded ({h.qc_decision}); "
+                                   "the films register reads it, so decide before any score moves")
+            w = sel.windows(h, root)
+            series = mmmget.file(h, dataset=dataset, space="fsaverage6", desc=fm.REGIME, suffix="bold",
+                                 ext=".dtseries.nii", bids_root=root)
+            got.append(pd.DataFrame({
+                "sub": sub, "ses": ses, "run": run, "stimulus_id": w["stimulus_id"].to_numpy(),
+                "onset": w["onset"].to_numpy(float), "play_s": w["duration"].to_numpy(float),
+                "start": w["start"].to_numpy(), "n": w["n"].to_numpy(),
+                "repetition_time": float(w.attrs["mmmget"]["tr"]),
+                "series": Path(series).relative_to(cleaned).as_posix()}))
+    return check_film_volumes(rows, pd.concat(got, ignore_index=True))
+
+
+def film_rows(windows: pd.DataFrame, sub: str, cleaned: Path, films: list[str] | None = None) -> pd.DataFrame:
+    """One subject's alignment rows (``alignment_rows``) with their volumes through mmmget."""
+    return film_volumes(alignment_rows(windows, sub, films), cleaned)
+
+
 def trim_lead(rows: pd.DataFrame, lead_s: float, delays=fs_enc.DELAYS_TR) -> pd.DataFrame:
     """Each film window without its leading volumes whose FIR reads reach film time < ``lead_s``.
 
@@ -416,6 +511,7 @@ def provenance(backend: str, seconds: dict) -> dict:
 
     bt = Path(braintwill.__file__).resolve().parents[1]
     mmm = ("scripts/braintwill_encoding", "scripts/functional_space", "src/python/core",
+           "src/python/mmmget",  # betas, film windows, series and *2psy stores are read through it
            "src/python/stimuli/film_words.py")  # film word timing, shared with mmmget
     return {"backend": backend, "seconds": seconds, "mmmdata": _git(_REPO, mmm),
             "braintwill": _git(bt, ("braintwill/encoding", "braintwill/ledger.py", "pyproject.toml")),
@@ -474,27 +570,54 @@ def tb_trials(derivatives: Path, bids_root: Path, sub: str) -> pd.DataFrame:
     return t.assign(stimulus_id=ids["stimulus_id"].to_numpy())
 
 
-def tb_betas(derivatives: Path, sub: str, trials: pd.DataFrame, table: pd.DataFrame) -> np.ndarray:
-    """``(n_trials, n_grayordinates)`` TYPED betas; columns with no TB fit (hippocampus) are NaN."""
-    import families as fam
+def _same_trials(fit: pd.DataFrame, got: pd.DataFrame) -> bool:
+    """The fit's trial table and mmmget's, column by column (numbers to 1e-9, text exactly)."""
+    if list(got.columns) != list(fit.columns) or len(got) != len(fit):
+        return False
+    for c in fit.columns:
+        a, b = fit[c].to_numpy(), got[c].to_numpy()
+        if pd.api.types.is_numeric_dtype(fit[c]) and pd.api.types.is_numeric_dtype(got[c]):
+            if not np.allclose(a.astype(float), b.astype(float), rtol=0, atol=1e-9, equal_nan=True):
+                return False
+        elif not (pd.Series(a).astype(str).to_numpy() == pd.Series(b).astype(str).to_numpy()).all():
+            return False
+    return True
 
-    d = Path(derivatives) / TB_TREE / f"sub-{sub}" / "enc"
-    fit = np.load(d / "glmsingle_outputs" / "TYPED_FITHRF_GLMDENOISE_RR.npy", allow_pickle=True).item()
-    b = fit["betasmd"].reshape(fit["betasmd"].shape[0], -1)
-    del fit
-    if b.shape[1] != len(trials):
-        raise RuntimeError(f"sub-{sub}: {b.shape[1]} betas for {len(trials)} trials")
-    vi = pd.read_csv(d / "vertex_index.tsv", sep="\t")
-    if not np.array_equal(vi["row"].to_numpy(), np.arange(len(vi))) or len(vi) != b.shape[0]:
-        raise RuntimeError(f"sub-{sub}: vertex_index does not match the beta rows")
-    out = np.full((len(trials), len(table)), np.nan, dtype=np.float32)
-    out[:, np.where(vi["hemi"].to_numpy() == "R", go.FSAVERAGE6_N, 0) + vi["vertex"].to_numpy()] = b.T
-    sub_trials = pd.read_csv(fam.tb_cache_dir(derivatives, sub) / "trial_info.csv", dtype={"mmmId": str})
-    if not trials.drop(columns="stimulus_id").equals(sub_trials):
-        raise RuntimeError(f"sub-{sub}: the subcortical cache's trials differ from the fsaverage6 fit's")
-    rows, sb, _ = fam.load_tb_subcortex(derivatives, sub, table)
-    out[:, rows] = sb.T
-    return out
+
+def tb_betas(sub: str, trials: pd.DataFrame, table: pd.DataFrame, bids_root: Path | None = None) -> np.ndarray:
+    """``(n_trials, n_grayordinates)`` TYPED betas through ``mmmget.betas(space="fsaverage6")``.
+
+    The fsaverage6 betas are the grayordinates of ``table``: cortex from the surface refit,
+    subcortex from the volume fit, hippocampus NaN (no TB fit). The runs are the trials'
+    (session, run)s as ``mmmget.runs()`` handles, a QC-excluded one refused rather than dropped;
+    the betas are the ``enc`` arm's, read on ``VARIANT``, which mmmget records as non-standard
+    until the nordic fit exists (its decision F8). mmmget's trial table must be ``trials``
+    (``tb_trials``, from the fit's own ``trial_info.csv``, which ``tb_register`` hashes) row
+    for row, so the key still names what is read.
+    """
+    import mmmget
+
+    root = mmmget._config.bids_root(bids_root)
+    handles = {(f"ses-{r.session}", f"run-{int(r.run):02d}"): r
+               for r in mmmget.runs(subject=sub, task="TBencoding", variant=VARIANT,
+                                    include_excluded=True, bids_root=root)}
+    picked = []
+    for ses, run in dict.fromkeys(zip(trials["session"], trials["run"])):
+        h = handles.get((ses, run))
+        if h is None:
+            raise RuntimeError(f"sub-{sub} {ses} {run}: a fitted run that mmmget.runs() does not list")
+        if h.excluded:
+            raise RuntimeError(f"sub-{sub} {ses} {run} is QC-excluded ({h.qc_decision}); "
+                               "tb-enc reads it, so decide before any score moves")
+        picked.append(h)
+    b = mmmget.betas(picked, space="fsaverage6", variant=VARIANT, arm="enc", bids_root=root)
+    if b.data.shape != (len(trials), len(table)):
+        raise RuntimeError(f"sub-{sub}: betas {b.data.shape} for {len(trials)} trials x {len(table)} grayordinates")
+    if not np.array_equal(b.trials["fit_trial"].to_numpy(), np.arange(len(trials))):
+        raise RuntimeError(f"sub-{sub}: mmmget's betas are not in fit order")
+    if not _same_trials(trials.reset_index(drop=True), b.trials[list(trials.columns)].reset_index(drop=True)):
+        raise RuntimeError(f"sub-{sub}: mmmget's trial table differs from the fit's trial_info.csv")
+    return b.data
 
 
 def zscore_sessions(trials: pd.DataFrame, betas: np.ndarray) -> np.ndarray:
@@ -2253,7 +2376,7 @@ class Request:
         if args.register == "films":
             windows = fm.load_windows(paths.derivatives)
             films = args.films.split(",") if getattr(args, "films", None) else None
-            self.rows = alignment_rows(windows, args.sub, films)
+            self.rows = film_rows(windows, args.sub, paths.cleaned, films)
             lead = float(getattr(args, "lead_trim_s", 0.0) or 0.0)
             tail = bool(getattr(args, "trim_final_frame", False))
             self.rows = edge_trimmed(self.rows, lead, tail)
@@ -2432,7 +2555,7 @@ class Request:
         if self.register_name in TS_REGISTERS:
             return tb_ts_design(self.runs, self.feats, self.paths.cleaned)
         table = pd.read_csv(go.grayordinates_path(self.paths.cleaned), sep="\t")
-        rows, y = tb_rows(self.trials, tb_betas(self.paths.derivatives, self.sub, self.trials, table))
+        rows, y = tb_rows(self.trials, tb_betas(self.sub, self.trials, table, self.bids_root))
         x, bands = item_design(self.feats, rows["stimulus_id"])
         return x, y, rows["group"].to_numpy(), bands
 
@@ -2542,7 +2665,7 @@ def cmd_stack(args) -> None:
     cache = ScoreCache(paths.out)
     t0 = time.time()
     windows = fm.load_windows(paths.derivatives)
-    rows = edge_trimmed(alignment_rows(windows, args.sub), args.lead_trim_s, args.trim_final_frame)
+    rows = edge_trimmed(film_rows(windows, args.sub, paths.cleaned), args.lead_trim_s, args.trim_final_frame)
     mask, mask_path = stack_mask(paths.out, args.sub)
     register = masked_register(mark_edge_trims(film_register(windows, paths.cleaned, list(rows["stimulus_id"])),
                                                args.lead_trim_s, args.trim_final_frame), mask)
@@ -2679,7 +2802,7 @@ def direction_setup(paths: "Paths", block: str, sub: str) -> dict:
     except ValueError as exc:
         raise SystemExit(str(exc))
     windows = fm.load_windows(paths.derivatives)
-    rows = alignment_rows(windows, sub)
+    rows = film_rows(windows, sub, paths.cleaned)
     mask, mask_path = stack_mask(paths.out, sub)
     register = masked_register(film_register(windows, paths.cleaned, list(rows["stimulus_id"])), mask)
     src = f"block:{block}"
@@ -2850,7 +2973,7 @@ def subspace_setup(paths: "Paths", block: str, sub: str) -> dict:
     proj = subspace_projection(paths.out, block, RESCUE_CORPUS["films"])
     base, meta = read_subspace_projection(proj)
     windows = fm.load_windows(paths.derivatives)
-    rows = alignment_rows(windows, sub)
+    rows = film_rows(windows, sub, paths.cleaned)
     mask, mask_path = stack_mask(paths.out, sub)
     register = masked_register(film_register(windows, paths.cleaned, list(rows["stimulus_id"])), mask)
     chunked = block_stream(block) in CHUNK_BLOCKS
@@ -2947,7 +3070,7 @@ def cmd_equivalence(args) -> None:
     record = {"space": args.space, "job": side["job"], "job_code_version": side["code_version"],
               "job_backend": side["backend"], "tolerance": TOLERANCE, "subjects": {}}
     for s in sorted(rows):
-        r = alignment_rows(windows, s, list(rows[s]["stimulus_id"]))  # the held-out guard, same row order
+        r = film_rows(windows, s, paths.cleaned, list(rows[s]["stimulus_id"]))  # the held-out guard, same row order
         feats = {f.stimulus_id: f for f in frame_features(paths.features, args.space, r["stimulus_id"])}
         x, y, groups, bands = film_design(r, feats, paths.cleaned)
         # the design and responses are functional-space's, bit for bit

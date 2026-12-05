@@ -121,6 +121,16 @@ def repeat_rows(windows, sub: str) -> dict[str, dict[str, object]]:
     return out
 
 
+def repeat_volumes(windows, sub: str, cleaned: Path) -> dict[str, dict[str, object]]:
+    """``repeat_rows`` with each showing's volumes through mmmget (``harness.film_volumes``),
+    after ``repeat_rows``' held-out guard has passed on the table's rows."""
+    import harness as h
+
+    repeat_rows(windows, sub)
+    rows = windows[(windows["sub"] == sub) & (windows["role"] == ROLE)]
+    return repeat_rows(h.film_volumes(rows, cleaned), sub)
+
+
 def _zscore(y: np.ndarray) -> np.ndarray:
     with np.errstate(invalid="ignore", divide="ignore"):
         return (y - y.mean(0)) / y.std(0)
@@ -174,7 +184,7 @@ def cmd_films(args) -> None:
     t0 = time.time()
     paths = fs_enc.Paths()
     cleaned = go.tree_root(paths.derivatives)
-    films = repeat_rows(fm.load_windows(paths.derivatives), args.sub)
+    films = repeat_volumes(fm.load_windows(paths.derivatives), args.sub, cleaned)
     n_show = {f: len(s) for f, s in films.items()}
     if len(set(n_show.values())) != 1:
         raise RuntimeError(f"films have different showing counts {n_show}")
@@ -256,7 +266,7 @@ def cmd_tb(args) -> None:
     paths = h.Paths()
     trials = h.tb_trials(paths.derivatives, Path(load_config()["paths"]["bids_project_dir"]), args.sub)
     table = pd.read_csv(go.grayordinates_path(paths.cleaned), sep="\t")
-    raw = h.tb_betas(paths.derivatives, args.sub, trials, table)
+    raw = h.tb_betas(args.sub, trials, table, Path(load_config()["paths"]["bids_project_dir"]))
     y_all = h.zscore_sessions(trials, raw)
     super_ids = h.super_repeats(trials)
     keep = (trials["enCon"] == 2).to_numpy()
@@ -421,7 +431,7 @@ def ceiling_floor(nc: np.ndarray, se: np.ndarray) -> np.ndarray:
 
 def _ceiling_films(args, paths) -> tuple[dict, dict]:
     cleaned = go.tree_root(paths.derivatives)
-    films = repeat_rows(fm.load_windows(paths.derivatives), args.sub)
+    films = repeat_volumes(fm.load_windows(paths.derivatives), args.sub, cleaned)
     cache, contrib, blocks, strata, meta, at = {}, [], [], [], {}, 0
     for f_i, (film, showings) in enumerate(films.items()):
         z = film_stack(showings, cleaned, cache)  # (n, T, C), z per showing
