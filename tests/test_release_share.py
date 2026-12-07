@@ -298,6 +298,19 @@ def test_cli_sync_records_versions_and_diff_lists_the_change(tmp_path):
     assert r.returncode == 0 and r.stdout == "added\tsub-01/late.tsv\n"
 
 
+def test_cli_docs_reads_the_synced_version(tmp_path):
+    cfg, scfg, _ = env(tmp_path)
+    docs = tmp_path / "docs"
+    write(docs / "d.md", "This describes dataset version 1.10.0.\n\n## fmriprep\n\n`derivatives/fmriprep`\n")
+    assert _cli(tmp_path, cfg, scfg, "docs", str(docs)).returncode == 2       # nothing synced yet
+    assert _cli(tmp_path, cfg, scfg, "sync").returncode == 0
+    r = _cli(tmp_path, cfg, scfg, "docs", str(docs))
+    assert r.returncode == 0, r.stdout + r.stderr
+    write(docs / "e.md", "`derivatives/scratchpad`\n")
+    r = _cli(tmp_path, cfg, scfg, "docs", str(docs))
+    assert r.returncode == 1 and "e.md\t1\tnot-shared\tderivatives/scratchpad" in r.stdout
+
+
 def test_cli_check_finds_a_transcript_planted_in_the_tree(tmp_path):
     cfg, scfg, _ = env(tmp_path)
     assert _cli(tmp_path, cfg, scfg, "sync").returncode == 0

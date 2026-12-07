@@ -12,6 +12,7 @@ Usage:
   share_tree.py check  [--share-dir DIR]                  transcripts + audio/video in the tree
   share_tree.py diff   OLD NEW                            files added, removed, changed between two
                                                           SHARE_MANIFEST.tsv.gz
+  share_tree.py docs   DOCS_DIR [--share-dir DIR]         do the dataset docs match the share?
 
 A full refresh is ``sync``, ``check``, then ``release_export.py faces DIR``
 (scripts/share_tree.sbatch runs all three). Share only a tree whose three
@@ -37,6 +38,7 @@ if str(_REPO_ROOT / "src" / "python") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src" / "python"))
 
 from release import share  # noqa: E402
+from release.docs_check import check_docs  # noqa: E402
 from release.stage import StageError, check_private_output, load_release_config  # noqa: E402
 
 
@@ -109,6 +111,25 @@ def cmd_check(args, cfg, scfg):
     return 1 if findings else 0
 
 
+def cmd_docs(args, cfg, scfg):
+    root = Path(args.share_dir or scfg.share_dir)
+    if not (root / share.VERSION_NAME).is_file():
+        print(f"{root} has no {share.VERSION_NAME}; run sync first", file=sys.stderr)
+        return 2
+    version = json.loads((root / share.VERSION_NAME).read_text())["dataset_version"]
+    try:
+        findings = check_docs(args.docs, share.read_manifest(root / share.MANIFEST_NAME), version, scfg.withheld)
+    except FileNotFoundError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    print("page\tline\tkind\twhat")
+    for f in findings:
+        print(f"{f.path or '-'}\t{f.line or '-'}\t{f.kind}\t{f.match}")
+    status = "MATCH" if not findings else f"{len(findings)} finding(s)"
+    print(f"docs {args.docs} against share version {version}: {status}", file=sys.stderr)
+    return 1 if findings else 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip(),
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -123,6 +144,10 @@ def build_parser():
             s.add_argument("--report", type=Path,
                            help="private JSON of every path touched (outside the share and BIDS root)")
         s.set_defaults(func=func)
+    s = sub.add_parser("docs", help="do the dataset docs match the share? (exit 1 if not)")
+    s.add_argument("docs", type=Path, help="an mmmdata-docs checkout")
+    s.add_argument("--share-dir", help="default: [share] share_dir")
+    s.set_defaults(func=cmd_docs)
     s = sub.add_parser("diff", help="what changed between two SHARE_MANIFEST.tsv.gz")
     s.add_argument("old", type=Path)
     s.add_argument("new", type=Path)
