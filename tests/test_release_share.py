@@ -177,6 +177,29 @@ def test_built_tree_passes_the_transcript_check(tmp_path):
     assert find_transcripts(scfg.share_dir) == []
 
 
+def test_media_check_passes_listed_stimulus_audio_only(tmp_path):
+    root = tmp_path / "t"
+    feat = "derivatives/stimuli_features"
+    write(root / feat / "movies/a-film/audio.m4a", "x")
+    write(root / feat / "tb/sub-01/ses-04/run/movies/run/audio.m4a", "x")
+    write(root / feat / "tb/sub-01/ses-04/run/recording.m4a", "x")
+    write(root / "sub-01/ses-04/beh/audio.m4a", "x")
+    scfg = ShareConfig(root, (), (), (), (f"{feat}/movies/*/audio.m4a", f"{feat}/tb/*/audio.m4a"))
+    assert {f.path for f in share.find_participant_media(root, scfg)} == {
+        f"{feat}/tb/sub-01/ses-04/run/recording.m4a", "sub-01/ses-04/beh/audio.m4a"}
+
+
+def test_configured_share_leaves_out_viewer_pages_with_an_anatomical_underlay(tmp_path):
+    cfg, _, work = env(tmp_path)
+    live = share.load_share_config(REPO_ROOT / "config")
+    write(work / "derivatives/prf/sub-01/sub-01_desc-R2_prf.nii.gz", "map")
+    write(work / "derivatives/prf/sub-01/viz/sub-01_space-T1w_desc-viewer.html", "underlay")
+    write(work / "derivatives/nilearn_glm/sub-01/viz/index.html", "underlay")
+    got = plan(work, live).links
+    assert "derivatives/prf/sub-01/sub-01_desc-R2_prf.nii.gz" in got
+    assert not [p for p in got if "/viz/" in p]
+
+
 # --- CLI ---------------------------------------------------------------------
 
 def _cli(tmp_path, cfg, scfg, *args):

@@ -150,6 +150,7 @@ top_files = [
 include = [
     "sub-*", "phenotype", "stimuli",
     "derivatives/fmriprep", "derivatives/mriqc",
+    "derivatives/stimuli_features", "derivatives/nilearn_glm", "derivatives/prf",
 ]
 # Files dropped from included directories (fnmatch on the root-relative path;
 # `*` crosses `/`). Participant free-recall transcripts stay out until they have
@@ -157,6 +158,17 @@ include = [
 exclude = [
     "sub-*/*_task-NATretrieval*_beh.*",
     "sub-*/*word_timestamps*.csv",
+    # Viewer pages embed the anatomical underlay where the face audit, which
+    # reads image files, cannot see it. mmmview rebuilds them on a copy.
+    "derivatives/nilearn_glm/*/viz/*", "derivatives/prf/*/viz/*",
+    "derivatives/*.lock",
+]
+# Audio that is stimulus sound, not participants (fnmatch, as above): film
+# soundtracks, and trial-based runs rendered from the synthesized word audio.
+# The check reports every other audio/video file outside stimuli/.
+stimulus_media = [
+    "derivatives/stimuli_features/movies/*/audio.m4a",
+    "derivatives/stimuli_features/tb/*/audio.m4a",
 ]
 
 [slurm]

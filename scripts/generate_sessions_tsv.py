@@ -13,6 +13,12 @@ columns stripped, and
 only sessions that exist in the BIDS tree (an aborted session the log numbers
 31, with no data, stays out).
 
+The note columns are typed freely on scan day. Before the BIDS-root copy is
+written, the spans listed in <scan log dir>/session_note_redactions.tsv are
+replaced (names, initials, personal details). That table is private because it
+quotes what it removes; the source-side copy keeps the original notes. Read the
+notes of new sessions and extend the table before running --bids.
+
 The scan log is the lab's live Google Sheet, exported to xlsx; a stale export
 is the failure to watch for, so the latest scan date per subject is printed.
 
@@ -54,6 +60,39 @@ PIPELINE_COLS = [
 SENSITIVE_COLS = [
     "medications",
 ]
+
+# Free text; the only columns a redaction may touch.
+NOTE_COLS = ["subject_feedback", "performance_note", "session_note", "scan_note"]
+REDACTION_COLS = ["participant_id", "session_id", "column", "span", "replacement"]
+
+
+def load_note_redactions(path: Path) -> pd.DataFrame:
+    """The private span table; missing is an error, never 'nothing to redact'."""
+    if not path.is_file():
+        raise SystemExit(f"{path}: not found. --bids needs the reviewed note redactions "
+                         f"(TSV with columns {', '.join(REDACTION_COLS)})")
+    spec = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False, quoting=3)
+    if list(spec.columns) != REDACTION_COLS:
+        raise SystemExit(f"{path}: columns must be {REDACTION_COLS}, got {list(spec.columns)}")
+    bad = spec[~spec["column"].isin(NOTE_COLS) | (spec["span"] == "")]
+    if not bad.empty:
+        raise SystemExit(f"{path}: not a note column, or an empty span, on line(s) "
+                         f"{[i + 2 for i in bad.index]}")
+    return spec
+
+
+def redact_notes(subj_df: pd.DataFrame, subject: str, spec: pd.DataFrame) -> pd.DataFrame:
+    """``subj_df`` with the subject's listed spans replaced. Each entry must match
+    one session and occur in its cell, so an edited note is re-read, not passed."""
+    out = subj_df.copy()
+    for i, e in spec[spec["participant_id"] == subject].iterrows():
+        rows = out.index[out["session_id"] == e["session_id"]]
+        if len(rows) != 1 or e["span"] not in str(out.at[rows[0], e["column"]]):
+            raise SystemExit(f"note redaction line {i + 2} ({subject} {e['session_id']} "
+                             f"{e['column']}): span not found; re-read that note and fix the table")
+        out.at[rows[0], e["column"]] = (
+            str(out.at[rows[0], e["column"]]).replace(e["span"], e["replacement"]).strip())
+    return out
 
 
 def bids_copy(subj_df: pd.DataFrame, present: set[str]) -> pd.DataFrame:
@@ -415,6 +454,9 @@ def main(argv=None) -> None:
     ap.add_argument("--bids", action="store_true",
                     help="Also write the BIDS-root copy (pipeline and sensitive columns stripped, "
                          "sessions present in the tree only)")
+    ap.add_argument("--redactions", type=Path, default=None,
+                    help="note redaction table for --bids (default: session_note_redactions.tsv "
+                         "beside the scan log)")
     ap.add_argument("--out-dir", type=Path, default=None,
                     help="Write under this directory instead (DIR/sub-XX/ and, with --bids, "
                          "DIR/bids/sub-XX/) -- for comparing against the live files")
@@ -540,6 +582,13 @@ def main(argv=None) -> None:
         *PIPELINE_COLS,
     ]
 
+    # Redact before any file is written, so a bad table leaves every file as it was
+    redacted = {}
+    if args.bids:
+        spec = load_note_redactions(args.redactions or args.scanlog.parent / "session_note_redactions.tsv")
+        for subj, d in df.groupby("participant_id"):
+            redacted[subj] = redact_notes(d[out_cols], subj, spec).sort_values("session_id")
+
     # Write per-subject TSV files
     for subj in sorted(df["participant_id"].unique()):
         subj_df = (
@@ -554,7 +603,7 @@ def main(argv=None) -> None:
 
         if args.bids:
             present = {p.name for p in (BIDS_ROOT / subj).glob("ses-*") if p.is_dir()}
-            bids_df = bids_copy(subj_df, present)
+            bids_df = bids_copy(redacted[subj], present)
             left_out = sorted(set(subj_df["session_id"]) - present)
             bids_path = bids_out / subj / f"{subj}_sessions.tsv"
             bids_path.parent.mkdir(parents=True, exist_ok=True)
