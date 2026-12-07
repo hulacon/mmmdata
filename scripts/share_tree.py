@@ -10,10 +10,16 @@ Usage:
   share_tree.py plan   [--share-dir DIR]                  what a sync would do; writes nothing
   share_tree.py sync   [--share-dir DIR] [--report OUT.json]
   share_tree.py check  [--share-dir DIR]                  transcripts + audio/video in the tree
+  share_tree.py diff   OLD NEW                            files added, removed, changed between two
+                                                          SHARE_MANIFEST.tsv.gz
 
 A full refresh is ``sync``, ``check``, then ``release_export.py faces DIR``
 (scripts/share_tree.sbatch runs all three). Share only a tree whose three
 steps all exit 0.
+
+A sync also writes SHARE_VERSION.json and SHARE_MANIFEST.tsv.gz into the tree
+(a copy of both goes beside --report), and says so when the contents changed
+but the newest CHANGES entry did not.
 
 Exit codes: 0 success / clean, 1 check findings, 2 refused or failed (a
 sync that could not link a file, refused a symlink, or found an `include`
@@ -22,6 +28,7 @@ pattern matching nothing exits 2 after doing everything else).
 
 import argparse
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,6 +51,16 @@ def _print_report(rep):
     return 2 if (rep.failed or rep.refused or rep.unmatched) else 0
 
 
+def _code_version():
+    def git(*args):
+        return subprocess.run(["git", "-C", str(_REPO_ROOT), *args], capture_output=True,
+                              text=True, check=True).stdout.strip()
+    try:
+        return git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain", "-uno") else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
 def cmd_plan(args, cfg, scfg):
     return _print_report(share.sync(args.share_dir or scfg.share_dir, cfg, scfg, dry_run=True))
 
@@ -51,14 +68,31 @@ def cmd_plan(args, cfg, scfg):
 def cmd_sync(args, cfg, scfg):
     share_root = Path(args.share_dir or scfg.share_dir)
     report = check_private_output(args.report, share_root, cfg) if args.report else None
+    share.dataset_version(cfg.bids_root)  # refuse before touching the tree
     rep = share.sync(share_root, cfg, scfg)
+    ver = share.write_version(share_root, _code_version(), report.parent if report else None)
     if report:
         report.parent.mkdir(parents=True, exist_ok=True)
         report.write_text(json.dumps(dict(rep.summary(), linked_paths=rep.linked,
                                           relinked_paths=rep.relinked, pruned_paths=rep.pruned,
                                           failed_paths=rep.failed, refused_paths=rep.refused,
-                                          excluded_paths=rep.excluded), indent=1))
+                                          excluded_paths=rep.excluded, version=ver), indent=1))
+    print(f"share version {ver['dataset_version']}, synced {ver['synced']}, {ver['files']} files, "
+          f"manifest {ver['manifest_sha256'][:12]}")
+    if ver["changes"] is not None:
+        print("since the last sync: " + ", ".join(f"{len(v)} {k}" for k, v in ver["changes"].items()))
+    if ver["same_version"]:
+        print(f"NOTE\tthe contents changed but CHANGES is still at {ver['dataset_version']}; add an entry")
     return _print_report(rep)
+
+
+def cmd_diff(args, cfg, scfg):
+    d = share.diff_manifests(share.read_manifest(args.old), share.read_manifest(args.new))
+    for kind, paths in d.items():
+        for rel in paths:
+            print(f"{kind}\t{rel}")
+    print(", ".join(f"{len(v)} {k}" for k, v in d.items()), file=sys.stderr)
+    return 0
 
 
 def cmd_check(args, cfg, scfg):
@@ -89,6 +123,10 @@ def build_parser():
             s.add_argument("--report", type=Path,
                            help="private JSON of every path touched (outside the share and BIDS root)")
         s.set_defaults(func=func)
+    s = sub.add_parser("diff", help="what changed between two SHARE_MANIFEST.tsv.gz")
+    s.add_argument("old", type=Path)
+    s.add_argument("new", type=Path)
+    s.set_defaults(func=cmd_diff)
     return p
 
 

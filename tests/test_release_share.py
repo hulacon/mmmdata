@@ -15,7 +15,7 @@ from tests.release_fixtures import TRANSCRIPT_REL, make_env, write, write_config
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-TOP = ("dataset_description.json", "README*", "participants.tsv")
+TOP = ("dataset_description.json", "README*", "participants.tsv", "CHANGES")
 INCLUDE = ("sub-*", "phenotype", "derivatives/fmriprep")
 EXCLUDE = ("sub-*/*_task-FINrecall*_beh.*", "sub-*/*word_timestamps*.csv")
 WORD_TIMES = "sub-01/ses-29/beh/recording_mic_YYYY_MM_DD_word_timestamps.csv"
@@ -25,6 +25,7 @@ def env(tmp_path):
     """work/ = synthetic BIDS root with the private material a share must leave out."""
     cfg, work, _, _ = make_env(tmp_path)
     write(work / "participants.tsv", "participant_id\nsub-01\nsub-02\n")
+    write(work / "CHANGES", "1.9.0 2000-01-01\n - first\n\n1.10.0 2000-02-01\n - second\n")
     write(work / "code" / "private-repo" / "notes.md", "lab code\n")
     write(work / "logs" / "job.out", "log\n")
     write(work / "derivatives" / "scratchpad" / "x.tsv", "a\n1\n")
@@ -156,6 +157,55 @@ def test_sync_relinks_a_file_replaced_by_rename(tmp_path):
     assert (scfg.share_dir / "README").read_text() == "updated\n"
 
 
+# --- versions ----------------------------------------------------------------
+
+def _sync_version(cfg, scfg, **kw):
+    sync(scfg.share_dir, cfg, scfg)
+    return share.write_version(scfg.share_dir, "abc1234", **kw)
+
+
+def test_version_files_name_the_state_and_survive_the_next_sync(tmp_path):
+    cfg, scfg, _ = env(tmp_path)
+    first = _sync_version(cfg, scfg, record_dir=tmp_path / "private")
+    assert first["dataset_version"] == "1.10.0" and first["changes"] is None
+    manifest = share.read_manifest(scfg.share_dir / share.MANIFEST_NAME)
+    assert set(manifest) == files(scfg.share_dir) - share.GENERATED
+    assert json.loads((scfg.share_dir / share.VERSION_NAME).read_text())["files"] == len(manifest)
+    for name in (share.VERSION_NAME, share.MANIFEST_NAME):
+        assert (tmp_path / "private" / name).read_bytes() == (scfg.share_dir / name).read_bytes()
+    assert sync(scfg.share_dir, cfg, scfg).pruned == []
+    again = share.write_version(scfg.share_dir, "abc1234")
+    assert again["manifest_sha256"] == first["manifest_sha256"]
+    assert not any(again["changes"].values()) and not again["same_version"]
+
+
+def test_manifest_shows_an_in_place_edit_the_link_report_misses(tmp_path):
+    cfg, scfg, work = env(tmp_path)
+    _sync_version(cfg, scfg)
+    with open(work / "participants.tsv", "a") as fh:      # same inode: nothing to relink
+        fh.write("sub-03\n")
+    write(work / "sub-01" / "new.tsv", "a\n")
+    (work / "README").unlink()
+    ver = _sync_version(cfg, scfg)
+    assert ver["changes"] == dict(added=["sub-01/new.tsv"], removed=["README"], changed=["participants.tsv"])
+    assert ver["same_version"]
+
+
+def test_a_new_changes_entry_is_a_new_version(tmp_path):
+    cfg, scfg, work = env(tmp_path)
+    _sync_version(cfg, scfg)
+    with open(work / "CHANGES", "a") as fh:
+        fh.write("\n1.11.0 2000-03-01\n - third\n")
+    ver = _sync_version(cfg, scfg)
+    assert ver["dataset_version"] == "1.11.0" and not ver["same_version"]
+
+
+def test_changes_without_a_version_is_refused(tmp_path):
+    write(tmp_path / "CHANGES", "Revision history\n - 1.0.0 is mentioned here\n")
+    with pytest.raises(StageError, match="no 'X.Y.Z"):
+        share.dataset_version(tmp_path)
+
+
 # --- checks ------------------------------------------------------------------
 
 def test_find_transcripts_flags_recall_not_cue_words(tmp_path):
@@ -235,6 +285,17 @@ def test_cli_sync_then_check_is_clean_and_report_stays_private(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     r = _cli(tmp_path, cfg, scfg, "sync", "--report", str(scfg.share_dir / "r.json"))
     assert r.returncode == 2 and "would ship" in r.stderr
+
+
+def test_cli_sync_records_versions_and_diff_lists_the_change(tmp_path):
+    cfg, scfg, work = env(tmp_path)
+    for n in ("a", "b"):
+        r = _cli(tmp_path, cfg, scfg, "sync", "--report", str(tmp_path / "private" / n / "sync.json"))
+        assert r.returncode == 0, r.stderr
+        assert ("add an entry" in r.stdout) == (n == "b")
+        write(work / "sub-01" / "late.tsv", "a\n")
+    r = _cli(tmp_path, cfg, scfg, "diff", *(str(tmp_path / "private" / n / share.MANIFEST_NAME) for n in "ab"))
+    assert r.returncode == 0 and r.stdout == "added\tsub-01/late.tsv\n"
 
 
 def test_cli_check_finds_a_transcript_planted_in_the_tree(tmp_path):

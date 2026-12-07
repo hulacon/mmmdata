@@ -166,6 +166,7 @@ exclude = [
     # unpickling it. The betas ship per run under sub-##/ses-##/func/.
     "derivatives/glmsingle_tb/*/glmsingle_outputs/*",
     "derivatives/*.lock",
+    "*/.partial.*",  # a file another job is still writing
 ]
 # Audio that is stimulus sound, not participants (fnmatch, as above): film
 # soundtracks, and trial-based runs rendered from the synthesized word audio.
