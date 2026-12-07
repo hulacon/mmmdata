@@ -26,11 +26,9 @@ Information on data availability and how to request access.
 
 Project team and institutional affiliations.
 
-## Working with the code
+## Working with the data
 
-### [Code & Tools](doc/code-and-tools)
+### [Tools](doc/tools)
 
-For people running the [mmmdata](https://github.com/hulacon/mmmdata) code
-against a copy of the dataset: QC review guidance, attaching Claude through
-the MCP server, API documentation generated from the packages' docstrings,
-and guides to command-line tools such as `mmmview`.
+`mmmget`, a Python package that loads analysis inputs, and `mmmview`, a
+command that opens interactive views of the dataset.

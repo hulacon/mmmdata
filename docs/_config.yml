@@ -34,6 +34,7 @@ aux_links:
 # Exclude non-site helper folders from builds
 exclude:
   - github/
+  - repo/ # guides read on GitHub, not on the site (docs/repo/README.md)
   - Gemfile.lock
   - README.md
   - vendor/

@@ -8,6 +8,7 @@ This repository hosts project code and a wiki-like documentation site built with
 
 - Documentation site: https://hulacon.github.io/mmmdata/
 - Project code: root-level folders and files in this repo
+- Guides to running the conversion, QC and feature-extraction code: [docs/repo/](docs/repo/README.md)
 
 ## Installing
 

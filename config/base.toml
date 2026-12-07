@@ -99,7 +99,7 @@ shared_work_root = "/gpfs/projects/hulacon/shared/work"
 work_dir = "/gpfs/projects/hulacon/shared/work/$USER/mmmdata_work"
 
 [qc]
-# Quality-control thresholds. See docs/doc/qc-guidance.md for what each
+# Quality-control thresholds. See docs/repo/qc-guidance.md for what each
 # measure means and what the literature does (and does not) support.
 
 # Framewise displacement (mm) above which a volume counts as high-motion.

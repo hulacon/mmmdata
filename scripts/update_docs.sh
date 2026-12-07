@@ -1,10 +1,13 @@
 #!/bin/bash
-# Regenerate API documentation for all Python packages.
+# Generate the site's pages for the code it documents: the PACKAGES and
+# TOOLS listed below, and nothing else. Everything else in this repo is
+# documented in the repo (docstrings, scripts/*README*.md, docs/repo/).
 #
-# This script discovers every package (and subpackage) under src/python/
-# and produces Jekyll-compatible markdown in docs/doc/code/, plus a Tools
-# section for the command-line scripts listed in TOOLS below.  Old
-# generated files are removed first so stale pages don't linger.
+# To put something on the site, add it here and to SITE_CODE in
+# tests/test_site_pages.py, which fails if the two differ.
+#
+# Pages go to docs/doc/code/ (or $OUTPUT_DIR). Old generated files are
+# removed first so stale pages don't linger.
 #
 # The Pages workflow runs this on every deploy, so docs/doc/code/ is
 # gitignored: run it locally only to preview the site.
@@ -19,15 +22,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 SRC_ROOT="$PROJECT_ROOT/src/python"
-OUTPUT_DIR="$PROJECT_ROOT/docs/doc/code"
+OUTPUT_DIR="${OUTPUT_DIR:-$PROJECT_ROOT/docs/doc/code}"
 
-# Command-line tools with a page of their own (rendered from the module
-# docstring). Add a script here when its docstring is a user guide.
+# Python packages, by dotted name: one page per module, from its docstrings.
+PACKAGES=(
+    mmmget
+)
+
+# Command-line tools: one page each, from the module docstring. List a script
+# only when its docstring is a user guide.
 TOOLS=(
     "$PROJECT_ROOT/src/python/mmmview.py"
 )
 
-echo "Generating API documentation..."
+echo "Generating code documentation..."
 echo "Source root: $SRC_ROOT"
 echo "Output:      $OUTPUT_DIR"
 echo ""
@@ -35,8 +43,9 @@ echo ""
 "${PYTHON:-python3}" "$SCRIPT_DIR/generate_docs.py" "$SRC_ROOT" \
     --output-dir "$OUTPUT_DIR" \
     --nav-order 50 \
-    --parent "Code & Tools" \
+    --parent "Tools" \
     --clean \
+    --packages "${PACKAGES[@]}" \
     --tools "${TOOLS[@]}"
 
 echo ""

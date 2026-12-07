@@ -218,7 +218,7 @@ print(df[['subject_id', 'session_id', 'task_id', 'fd_mean', 'tsnr']])
 
 ## Documentation
 
-- **Interpreting these metrics**: `docs/doc/qc-guidance.md` — why each measure
+- **Interpreting these metrics**: `docs/repo/qc-guidance.md` — why each measure
   is on the QC dashboard, what to check by eye, what gets flagged
   automatically, and the source of each piece of guidance. Generated from
   `src/python/neuroimaging/qc_guidance.py`; regenerate with
