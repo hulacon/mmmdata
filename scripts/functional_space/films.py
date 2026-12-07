@@ -62,13 +62,18 @@ import grayordinates as go  # noqa: E402
 from core.config import load_config  # noqa: E402
 from neuroimaging import data_quality as dq  # noqa: E402
 from neuroimaging.data_quality_tier2 import movie_name_index, window  # noqa: E402
+from mmmget.selection import shift_seconds  # noqa: E402
 
 TASK = "NATencoding"
 SUBJECTS = ("03", "04", "05")
 #: Held-out film sessions, chosen by the §3.3 rule before any score (DECIDED 2026-09-28).
 HELDOUT_SESSIONS = ("23", "26")
 #: Hemodynamic shift of the window, in seconds (3 TRs at 1.5 s; the pilot's shift).
-SHIFT_S = 4.5
+#: The lab's one value, ``[mmmget] hrf_shift_s`` (2026-12-04, mmmget-features
+#: settle 8). The table's sidecar records it, and the encoding harness checks
+#: the table against ``mmmget.select()``. A different value means rebuilding the
+#: table (``build``), which changes every films cache key once.
+SHIFT_S = shift_seconds()
 #: Dropped from the start of each shifted window: the previous film's response is still decaying.
 BUFFER_S = 6.0
 REGIME = "reference"

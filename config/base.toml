@@ -127,6 +127,17 @@ toolsets = ["bids", "catalog", "qc", "stimuli", "viz"]
 # Where plot tools write HTML. Relative to the repo root; gitignored.
 figures_dir = "output/figures"
 
+[mmmget]
+# The lab's getter layer (src/python/mmmget). Every key is optional; a getter
+# names the key it needs when it is missing.
+# The standard HRF shift, in seconds: 3 TRs at TR 1.5 s, a priori and confirmed
+# by the films' auditory envelope (decision F9). select() windows and the TR
+# grain of features() read it. functional_space/films.py reads it too; the
+# settled pattern_similarity and srm_stimulus_space keep their own constants
+# (their rawTR cache was built at +3 TR) and tests/test_hrf_shift_constants.py
+# fails when any of them disagrees with this value.
+hrf_shift_s = 4.5
+
 [release]
 # Release-time de-identification (scripts/release_export.py, src/python/release).
 # Per participant, the first session date in sub-##_sessions.tsv acq_time is
