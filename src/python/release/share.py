@@ -45,6 +45,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .media import find_media
 from .stage import ReleaseConfig, StageError, _resolve, _within
 from .sweep import SKIP_DIRS, Finding
 
@@ -60,10 +61,12 @@ class ShareConfig:
     top_files: tuple[str, ...]
     include: tuple[str, ...]
     exclude: tuple[str, ...]
+    stimulus_media: tuple[str, ...] = ()
 
 
 def load_share_config(config_dir: str | Path | None = None) -> ShareConfig:
-    """Read ``[share]`` from ``config/*.toml``; every key is required."""
+    """Read ``[share]`` from ``config/*.toml``; every key but ``stimulus_media``
+    is required."""
     from core.config import load_config
 
     cfg = load_config(config_dir=config_dir).get("share")
@@ -73,7 +76,8 @@ def load_share_config(config_dir: str | Path | None = None) -> ShareConfig:
     if missing:
         raise StageError(f"[share] is missing {', '.join(missing)}")
     return ShareConfig(share_dir=Path(cfg["share_dir"]), top_files=tuple(cfg["top_files"]),
-                       include=tuple(cfg["include"]), exclude=tuple(cfg["exclude"]))
+                       include=tuple(cfg["include"]), exclude=tuple(cfg["exclude"]),
+                       stimulus_media=tuple(cfg.get("stimulus_media", ())))
 
 
 def check_share_root(share_root: str | Path, cfg: ReleaseConfig) -> Path:
@@ -229,6 +233,12 @@ def sync(share_root: str | Path, cfg: ReleaseConfig, scfg: ShareConfig,
             if here != root and not dry_run and not any(here.iterdir()):
                 here.rmdir()
     return rep
+
+
+def find_participant_media(root: str | Path, scfg: ShareConfig) -> list[Finding]:
+    """Audio/video under ``root`` that is not known stimulus sound: every
+    ``media`` finding whose path matches no ``stimulus_media`` pattern."""
+    return [f for f in find_media(root) if not _excluded(f.path, scfg.stimulus_media)]
 
 
 TRANSCRIPT_NAME = "word_timestamps"

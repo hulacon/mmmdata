@@ -5,6 +5,7 @@ import importlib.util
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -43,3 +44,31 @@ def test_participants_bids_table_and_sidecar_drop_health_columns():
     assert list(bids_df.columns) == ["participant_id", "age"]
     assert set(bids_sidecar) == {"age"}
     assert set(gen.SENSITIVE_COLS) <= set(df.columns)      # full table untouched
+
+
+def _notes(gen, tmp_path, *rows):
+    path = tmp_path / "session_note_redactions.tsv"
+    path.write_text("\n".join("\t".join(r) for r in (gen.REDACTION_COLS, *rows)) + "\n")
+    return gen.load_note_redactions(path)
+
+
+def test_note_redaction_replaces_the_span_and_leaves_the_source_frame(tmp_path):
+    gen = _load("generate_sessions_tsv")
+    df = pd.DataFrame({"session_id": ["ses-01", "ses-02"],
+                       "scan_note": ["AB restarted run 2", "AB was here"]})
+    spec = _notes(gen, tmp_path, ("sub-01", "ses-01", "scan_note", "AB", "operator"),
+                  ("sub-02", "ses-02", "scan_note", "AB", "operator"))
+    out = gen.redact_notes(df, "sub-01", spec)
+    assert list(out.scan_note) == ["operator restarted run 2", "AB was here"]
+    assert df.scan_note[0] == "AB restarted run 2"
+
+
+def test_note_redaction_fails_loudly(tmp_path):
+    gen = _load("generate_sessions_tsv")
+    df = pd.DataFrame({"session_id": ["ses-01"], "scan_note": ["fine"]})
+    with pytest.raises(SystemExit, match="not found"):
+        gen.load_note_redactions(tmp_path / "absent.tsv")
+    with pytest.raises(SystemExit, match="span not found"):
+        gen.redact_notes(df, "sub-01", _notes(gen, tmp_path, ("sub-01", "ses-01", "scan_note", "AB", "")))
+    with pytest.raises(SystemExit, match="not a note column"):
+        _notes(gen, tmp_path, ("sub-01", "ses-01", "session_id", "ses", ""))

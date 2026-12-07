@@ -29,7 +29,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT / "src" / "python") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src" / "python"))
 
-from release import media, share  # noqa: E402
+from release import share  # noqa: E402
 from release.stage import StageError, check_private_output, load_release_config  # noqa: E402
 
 
@@ -66,7 +66,7 @@ def cmd_check(args, cfg, scfg):
     if not (root / share.MARKER).is_file():
         print(f"{root} is not a share tree (no {share.MARKER}); run sync first", file=sys.stderr)
         return 2
-    findings = share.find_transcripts(root) + media.find_media(root)
+    findings = share.find_transcripts(root) + share.find_participant_media(root, scfg)
     print("path\tkind\twhy")
     for f in findings:
         print(f"{f.path}\t{f.kind}\t{f.match}")
