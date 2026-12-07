@@ -151,6 +151,7 @@ include = [
     "sub-*", "phenotype", "stimuli",
     "derivatives/fmriprep", "derivatives/mriqc",
     "derivatives/stimuli_features", "derivatives/nilearn_glm", "derivatives/prf",
+    "derivatives/glmsingle_tb",
 ]
 # Files dropped from included directories (fnmatch on the root-relative path;
 # `*` crosses `/`). Participant free-recall transcripts stay out until they have
@@ -161,6 +162,9 @@ exclude = [
     # Viewer pages embed the anatomical underlay where the face audit, which
     # reads image files, cannot see it. mmmview rebuilds them on a copy.
     "derivatives/nilearn_glm/*/viz/*", "derivatives/prf/*/viz/*",
+    # Whole-fit GLMsingle pickles: most of the tree's bytes, and reading one means
+    # unpickling it. The TYPED betas ship per run under sub-##/ses-##/func/.
+    "derivatives/glmsingle_tb/*/glmsingle_outputs/*",
     "derivatives/*.lock",
 ]
 # Audio that is stimulus sound, not participants (fnmatch, as above): film

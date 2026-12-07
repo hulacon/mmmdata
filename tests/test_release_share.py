@@ -200,6 +200,18 @@ def test_configured_share_leaves_out_viewer_pages_with_an_anatomical_underlay(tm
     assert not [p for p in got if "/viz/" in p]
 
 
+def test_configured_share_has_per_run_betas_but_not_the_whole_fit_pickles(tmp_path):
+    cfg, _, work = env(tmp_path)
+    live = share.load_share_config(REPO_ROOT / "config")
+    tree = "derivatives/glmsingle_tb"
+    run = f"{tree}/sub-01/ses-04/func/sub-01_ses-04_task-TBencoding_run-01_arm-enc_desc-TYPED_betas"
+    keep = {f"{tree}/dataset_description.json", f"{run}.nii.gz", f"{run}.tsv", f"{run}.json",
+            f"{tree}/sub-01/enc/trial_info.csv", f"{tree}/sub-01/enc/hrf/sub-01_desc-hrfindex_dseg.nii.gz"}
+    for rel in keep | {f"{tree}/sub-01/enc/glmsingle_outputs/TYPED_FITHRF_GLMDENOISE_RR.npy"}:
+        write(work / rel, "x")
+    assert {p for p in plan(work, live).links if p.startswith(tree)} == keep
+
+
 # --- CLI ---------------------------------------------------------------------
 
 def _cli(tmp_path, cfg, scfg, *args):
