@@ -71,6 +71,10 @@ What it places:
                                          movies/ directory (or --films-dir).
                                          Covers composed TB runs laid out the
                                          same way (workbench tb-timelines)
+    stimuli_features/movies/             the same film timeline
+    another directory of feature tables  lists its models and asks for one
+                                         (with --no-open or no terminal: a
+                                         page listing the files)
     *.tsv + *.vl.json (a Vega-Lite spec  one results page, a chart per spec,
     with usermeta.mmmview), or a         Vega vendored and the table inlined;
     directory of them                    the contract is in
@@ -1261,12 +1265,42 @@ def _surface_specs(entry, floor):
     return _tail_specs(entry, data, None)
 
 
+def detach(path):
+    """Give *path* its own copy of its bytes when it is hard-linked elsewhere.
+
+    The collaborator share (release.share) is hard links into this tree, and
+    every renderer rewrites its page in place, so without this a rebuild here
+    changes the shared copy too. After it, the share keeps the old page until
+    its next sync. The copy keeps its modification time: is_current reads it,
+    and a failed build must not leave the old page looking fresh."""
+    path = Path(path)
+    if not path.is_file() or path.stat().st_nlink < 2:
+        return
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copy2(path, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _outputs(plan):
+    """Every file the plan's renderer writes (psytwill's viewer writes one
+    data file per film beside its page)."""
+    if plan.renderer != "movies":
+        return [plan.out]
+    d = plan.out.parent
+    return [plan.out, d / "viewer.meta.json", *sorted(d.glob("data/*.js"))]
+
+
 def render(plan, force=False):
     """Build the plan's output. Returns (out_path, built) where built is
     False when an up-to-date output was reused."""
     if not force and is_current(plan):
         return plan.out, False
     plan.out.parent.mkdir(parents=True, exist_ok=True)
+    for out in _outputs(plan):
+        detach(out)
     if plan.renderer in ("features", "movies"):
         try:
             res = subprocess.run(plan.command, capture_output=True, text=True)
@@ -1540,6 +1574,7 @@ def write_index(viz_dir):
                            .replace("__FRESH__", REFRESH_WIDGET))
     idx = viz_dir / "index.html"
     if not idx.exists() or idx.read_text() != html:
+        detach(idx)
         idx.write_text(html)
     return idx
 
@@ -1925,6 +1960,7 @@ def write_browse(directory, roots, opts=None):
     page = viz / BROWSE_PAGE
     if not page.exists() or page.read_text() != html:
         page.parent.mkdir(parents=True, exist_ok=True)
+        detach(page)
         page.write_text(html)
     return page
 
@@ -2873,9 +2909,9 @@ def _stimfeat_listing(tree, sets):
     return lines
 
 
-def _model_listing(d):
+def _model_listing(d, models=None):
     by = {}
-    for m in feature_models(d):
+    for m in feature_models(d) if models is None else models:
         by.setdefault(_extractor_of(d, m), []).append(m)
     return [f"{ex:<9} {' '.join(ms)}" for ex, ms in sorted(by.items())]
 
@@ -3022,6 +3058,45 @@ def stimfeat_main(argv):
     return _render_and_open(plans, opts, args.no_open, index_features=True)
 
 
+def timeline_target(path):
+    """The film timeline for a stimulus set's own directory (movies/), whose
+    tables are in a sibling directory, or None. Only `mmmview PATH` asks:
+    under `mmmview serve` the directory stays a page of its films."""
+    path = Path(os.path.abspath(path))
+    if path.name not in TIMELINE_TABLES:
+        return None
+    src = path.parent / TIMELINE_TABLES[path.name]
+    if not src.is_dir():
+        return None
+    target = _movies_target(src, source=path)
+    return target if target.maps else None
+
+
+def ask_models(d):
+    """List a directory's feature models, ask for one on the terminal, and
+    return the chosen tables. [] when there are none or nothing is chosen."""
+    models = {m: tables for m, tables in feature_models(d).items()
+              if _extractor_of(d, m) in FEATURE_EXTRACTORS}
+    if not models:
+        return []
+    for line in _model_listing(d, models):
+        print(line)
+    while True:
+        try:
+            answer = input("model to open (a name, part of one, or a comma "
+                           "list; Enter for the file list): ").strip()
+        except EOFError:
+            print()
+            return []
+        if not answer:
+            return []
+        try:
+            return [p for m in match_label(answer, models, "model")
+                    for p in models[m]]
+        except Unplaceable as exc:
+            print(f"mmmview: {exc}", file=sys.stderr)
+
+
 def check_main(argv):
     from resultsview import check as resultscheck
     return resultscheck.main(argv)
@@ -3077,6 +3152,25 @@ def main(argv=None):
         if not Path(args.path).is_dir():
             print(f"mmmview: cannot place {args.path}: {exc}", file=sys.stderr)
             return EXIT_UNPLACEABLE
+        try:
+            timeline = timeline_target(args.path)
+            if timeline is not None:
+                print("mmmview: the film timeline; for one model's tables: "
+                      "mmmview stimfeat " + timeline.source.name)
+                return _render_and_open([resolve(timeline, roots, opts)],
+                                        opts, args.no_open)
+            if not args.no_open and sys.stdin.isatty():
+                tables = ask_models(Path(args.path))
+                if tables:
+                    plans = [resolve(t, roots, opts) for p in tables
+                             for t in classify(p)]
+                    return _render_and_open(plans, opts, args.no_open,
+                                            index_features=True)
+        except Unplaceable as why:
+            exc = why
+        except KeyboardInterrupt:
+            print()
+            return 130
         print(f"mmmview: note: {exc}", file=sys.stderr)
         page = write_browse(Path(args.path), roots, opts)
         print(f"browse {page}")
@@ -3095,6 +3189,9 @@ def _render_and_open(plans, opts, no_open, index_features=False):
     for plan in plans:
         for m in plan.messages:
             print(f"mmmview: note: {m}", file=sys.stderr)
+        if plan.renderer == "movies" and (opts.force or not is_current(plan)):
+            print(f"building {plan.out} (the full film set takes about 8 "
+                  "minutes on 4 cores)", flush=True)
         try:
             out, built = render(plan, force=opts.force)
         except RenderError as exc:

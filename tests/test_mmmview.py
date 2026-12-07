@@ -2370,6 +2370,138 @@ class TestStimfeatVerb:
         assert plan.out.parts[-4] == "movies" and plan.out.name == "index.html"
 
 
+class TestFeatureDirectories:
+    """`mmmview DIR` on a stimulus set's directory opens a viewer."""
+    tree = TestStimfeatVerb.tree
+    built = TestStimfeatVerb.built
+
+    def open_dir(self, roots, monkeypatch, d, *args, answers=(), tty=True):
+        monkeypatch.setattr(mmmview, "load_roots", lambda *_: roots)
+        monkeypatch.setattr(mmmview, "open_view", lambda *a, **k: "opened")
+        monkeypatch.setattr(mmmview.sys, "stdin",
+                            type("In", (), {"isatty": lambda self: tty})())
+        left = list(answers)
+
+        def ask(prompt):
+            if not left:
+                raise EOFError
+            return left.pop(0)
+        monkeypatch.setattr("builtins.input", ask)
+        return mmmview.main([str(d), *args])
+
+    @pytest.fixture
+    def movies(self, tree):
+        touch(tree / "movies" / "annot.csv", "a\n1\n")
+        touch(tree / "movies" / "annot.meta.json",
+              json.dumps({"extractor": "word2psy"}))
+        touch(tree / "psytwill" / "movies_frames_features.parquet")
+        return tree / "movies"
+
+    def test_movies_opens_the_timeline(self, roots, movies, built,
+                                       monkeypatch):
+        assert self.open_dir(roots, monkeypatch, movies) == 0
+        (plan,) = built
+        assert plan.renderer == "movies"
+        assert plan.out == movies / "viz" / "timeline" / "index.html"
+        assert not (movies / "viz" / "browse.html").exists()
+
+    def test_movies_as_a_relative_path(self, roots, movies, built,
+                                       monkeypatch):
+        monkeypatch.chdir(movies)
+        assert self.open_dir(roots, monkeypatch, ".") == 0
+        assert built[0].renderer == "movies"
+
+    def test_movies_without_the_tables_is_not_a_timeline(self, roots,
+                                                         tmp_path):
+        (tmp_path / "movies").mkdir()
+        assert mmmview.timeline_target(tmp_path / "movies") is None
+
+    def test_asks_for_a_model_and_opens_it(self, roots, tree, built, capsys,
+                                           monkeypatch):
+        d = tree / "images"
+        assert self.open_dir(roots, monkeypatch, d,
+                             answers=["nope", "clip"]) == 0
+        got = capsys.readouterr()
+        assert "viz2psy   clip" in got.out
+        assert "no model matches 'nope'" in got.err
+        assert [p.out.name for p in built] == ["clip_desc-viewer.html"]
+
+    def test_tables_mmmview_cannot_draw_are_not_offered(self, roots, tree,
+                                                        built, capsys,
+                                                        monkeypatch):
+        d = tree / "images"
+        touch(d / "aggregate.csv", "a\n1\n")
+        touch(d / "aggregate.meta.json", json.dumps({"extractor": "psytwill"}))
+        assert self.open_dir(roots, monkeypatch, d, answers=["clip"]) == 0
+        assert "aggregate" not in capsys.readouterr().out
+
+    @pytest.mark.parametrize("args,answers,tty", [
+        ((), [""], True), ((), [], True),
+        ((), ["clip"], False), (("--no-open",), ["clip"], True)])
+    def test_otherwise_the_file_list(self, roots, tree, built, monkeypatch,
+                                     args, answers, tty):
+        d = tree / "images"
+        assert self.open_dir(roots, monkeypatch, d, *args, answers=answers,
+                             tty=tty) == 0
+        assert not built and (d / "viz" / "browse.html").exists()
+
+
+class TestHardLinkedOutputs:
+    """The share tree is hard links into derivatives/: a rebuild must leave
+    the linked copy as it was."""
+
+    def plan(self, d, code, renderer="features"):
+        src = touch(d / "in.csv", "a")
+        return mmmview.Plan(renderer, d / "viz" / "index.html", "t",
+                            {"csv": src}, [], [sys.executable, "-c", code], [])
+
+    def linked(self, tmp_path, *names):
+        import os
+        for n in names:
+            f = touch(tmp_path / "work" / "viz" / n, "old")
+            os.utime(f, (1, 1))
+            s = tmp_path / "share" / n
+            s.parent.mkdir(parents=True, exist_ok=True)
+            os.link(f, s)
+        return tmp_path / "work", tmp_path / "share"
+
+    def test_rebuild_leaves_the_linked_copy(self, tmp_path):
+        work, share = self.linked(tmp_path, "index.html")
+        out = work / "viz" / "index.html"
+        plan = self.plan(work, f"open({str(out)!r}, 'w').write('new')")
+        assert mmmview.render(plan) == (out, True)
+        assert out.read_text() == "new"
+        assert (share / "index.html").read_text() == "old"
+        assert [p.name for p in out.parent.iterdir()] == ["index.html"]
+
+    def test_film_timeline_covers_its_data_files(self, tmp_path):
+        names = ("index.html", "viewer.meta.json", "data/film-a.js")
+        work, share = self.linked(tmp_path, *names)
+        code = "; ".join(f"open({str(work / 'viz' / n)!r}, 'w').write('new')"
+                         for n in names)
+        mmmview.render(self.plan(work, code, "movies"))
+        assert all((work / "viz" / n).read_text() == "new" for n in names)
+        assert all((share / n).read_text() == "old" for n in names)
+
+    def test_failed_rebuild_stays_stale(self, tmp_path):
+        work, _ = self.linked(tmp_path, "index.html")
+        plan = self.plan(work, "raise SystemExit(1)")
+        with pytest.raises(mmmview.RenderError):
+            mmmview.render(plan)
+        assert plan.out.read_text() == "old"
+        assert not mmmview.is_current(plan)
+
+    def test_index_and_file_list(self, roots, tmp_path):
+        work, share = self.linked(tmp_path, "index.html", "browse.html")
+        for n in "ab":
+            touch(work / "viz" / f"{n}_desc-viewer.html")
+        mmmview.write_index(work / "viz")
+        mmmview.write_browse(work, roots)
+        for n in ("index.html", "browse.html"):
+            assert (work / "viz" / n).read_text() != "old"
+            assert (share / n).read_text() == "old"
+
+
 def test_catalog_underlay_resolves_against_the_configured_root(tmp_path):
     """On a copy, the catalog's absolute `root` column names the tree it was
     swept from; the underlay must come from the copy, via the relative path."""
