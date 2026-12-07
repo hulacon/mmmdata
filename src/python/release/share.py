@@ -28,6 +28,14 @@ in place changes in the share tree too, unchecked; a file replaced by rename
 keeps its old bytes in the share tree until the next sync. So **sync, then
 run the checks, before every transfer** (``scripts/share_tree.sbatch``).
 
+**Versions.** Each sync writes two files into the tree, so a collaborator can
+say which state they copied and the lab can say what changed since:
+``SHARE_MANIFEST.tsv.gz`` (path, size and modification time of every file) and
+``SHARE_VERSION.json`` (the dataset version from ``CHANGES``, the sync time,
+the code commit, and the manifest's sha256, which names the exact state). The
+manifest reads the files themselves, so it also shows an in-place edit that
+the link report cannot see. It records old states; it does not keep them.
+
 The share root is guarded like a release stage: it may not be the BIDS root
 or inside it, the source-data directory or inside it, or contain either. It
 must be absent, empty, or already carry the marker file written by the first
@@ -40,8 +48,13 @@ participant voices) and ``faces`` (no anatomical face).
 
 from __future__ import annotations
 
+import datetime as _dt
 import fnmatch
+import gzip
+import hashlib
+import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,6 +66,10 @@ MARKER = ".mmmdata-share"
 MARKER_TEXT = ("This directory is a collaborator share tree built by mmmdata's "
                "scripts/share_tree.py. Files here are hard links into the BIDS "
                "working tree; do not edit them in place.\n")
+VERSION_NAME = "SHARE_VERSION.json"
+MANIFEST_NAME = "SHARE_MANIFEST.tsv.gz"
+#: Files the sync writes itself: never pruned, never in the manifest.
+GENERATED = frozenset({MARKER, VERSION_NAME, MANIFEST_NAME})
 
 
 @dataclass(frozen=True)
@@ -225,7 +242,7 @@ def sync(share_root: str | Path, cfg: ReleaseConfig, scfg: ShareConfig,
             for name in filenames + [d for d in dirnames if (here / d).is_symlink()]:
                 f = here / name
                 rel = f.relative_to(root).as_posix()
-                if rel == MARKER or rel in p.links:
+                if rel in GENERATED or rel in p.links:
                     continue
                 if not dry_run:
                     f.unlink()
@@ -233,6 +250,89 @@ def sync(share_root: str | Path, cfg: ReleaseConfig, scfg: ShareConfig,
             if here != root and not dry_run and not any(here.iterdir()):
                 here.rmdir()
     return rep
+
+
+# --- versions ------------------------------------------------------------------
+
+_CHANGES_ENTRY = re.compile(r"^(\d+)\.(\d+)\.(\d+)\s+\d{4}-\d{2}-\d{2}\s*$", re.MULTILINE)
+
+
+def dataset_version(root: str | Path) -> str:
+    """The highest ``X.Y.Z YYYY-MM-DD`` entry of ``CHANGES``, in either order."""
+    path = Path(root) / "CHANGES"
+    found = _CHANGES_ENTRY.findall(path.read_text(encoding="utf-8")) if path.is_file() else []
+    if not found:
+        raise StageError(f"{path} has no 'X.Y.Z YYYY-MM-DD' entry; the share needs a dataset version")
+    return ".".join(max(found, key=lambda v: tuple(map(int, v))))
+
+
+def build_manifest(root: str | Path) -> dict[str, tuple[int, str]]:
+    """``{path: (size, UTC modification time)}`` of every file in the tree."""
+    root = Path(root)
+    out = {}
+    for dirpath, _, filenames in os.walk(root):
+        for name in filenames:
+            p = Path(dirpath) / name
+            rel = p.relative_to(root).as_posix()
+            if rel in GENERATED:
+                continue
+            st = p.stat()
+            when = _dt.datetime.fromtimestamp(int(st.st_mtime), _dt.timezone.utc)
+            out[rel] = (st.st_size, when.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return out
+
+
+def manifest_bytes(manifest: dict[str, tuple[int, str]]) -> bytes:
+    rows = [f"{rel}\t{size}\t{when}\n" for rel, (size, when) in sorted(manifest.items())]
+    return ("path\tsize\tmodified\n" + "".join(rows)).encode("utf-8", "surrogateescape")
+
+
+def read_manifest(path: str | Path) -> dict[str, tuple[int, str]]:
+    text = gzip.decompress(Path(path).read_bytes()).decode("utf-8", "surrogateescape")
+    rows = (line.rsplit("\t", 2) for line in text.split("\n")[1:] if line)
+    return {rel: (int(size), when) for rel, size, when in rows}
+
+
+def diff_manifests(old: dict, new: dict) -> dict[str, list[str]]:
+    """Paths ``added``, ``removed`` and ``changed`` (size or time) from *old* to *new*."""
+    return dict(added=sorted(new.keys() - old.keys()), removed=sorted(old.keys() - new.keys()),
+                changed=sorted(p for p in new.keys() & old.keys() if new[p] != old[p]))
+
+
+def _replace(path: Path, data: bytes) -> None:
+    # a rename, so a transfer in progress never reads a half-written file
+    tmp = path.with_name(f".{path.name}.partial")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def write_version(share_root: str | Path, code_version: str, record_dir: Path | None = None) -> dict:
+    """Write the manifest and version files for the tree as it is now; return
+    the version record plus ``changes`` since the previous sync (None on the
+    first) and ``same_version``: content changed, but ``CHANGES`` did not move.
+    *record_dir* gets a private copy of both files."""
+    root = Path(share_root)
+    version = dataset_version(root)
+    manifest = build_manifest(root)
+    old_files = root / MANIFEST_NAME, root / VERSION_NAME
+    changes, same = None, False
+    if all(p.is_file() for p in old_files):
+        changes = diff_manifests(read_manifest(old_files[0]), manifest)
+        same = any(changes.values()) and json.loads(old_files[1].read_text())["dataset_version"] == version
+    table = manifest_bytes(manifest)
+    record = dict(dataset_version=version,
+                  synced=_dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  code_version=code_version, files=len(manifest),
+                  bytes=sum(size for size, _ in manifest.values()),
+                  manifest=MANIFEST_NAME, manifest_sha256=hashlib.sha256(table).hexdigest(),
+                  manifest_sha256_of="the uncompressed table")
+    packed = gzip.compress(table, mtime=0)
+    text = (json.dumps(record, indent=2) + "\n").encode()
+    for where in filter(None, (root, record_dir)):
+        Path(where).mkdir(parents=True, exist_ok=True)
+        _replace(Path(where) / MANIFEST_NAME, packed)
+        _replace(Path(where) / VERSION_NAME, text)
+    return dict(record, changes=changes, same_version=same)
 
 
 def find_participant_media(root: str | Path, scfg: ShareConfig) -> list[Finding]:
