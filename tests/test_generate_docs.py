@@ -42,41 +42,49 @@ def _tree(tmp_path):
     return src, tool
 
 
-def test_subpackages_are_flattened_to_level_two(tmp_path):
+def _fails(src, out, *extra):
+    proc = subprocess.run(
+        [sys.executable, str(GENERATOR), str(src), "--output-dir", str(out),
+         "--clean", *map(str, extra)],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode != 0
+    return proc.stderr
+
+
+def test_only_listed_packages_get_pages(tmp_path):
     src, _ = _tree(tmp_path)
     out = tmp_path / "out"
-    _run(src, out)
-
-    sub_index = _front_matter(out / "pkg_sub.md")
-    assert sub_index["title"] == "Pkg / Sub"
-    assert sub_index["parent"] == "Code Documentation"
-
-    inner = out / "pkg_sub_inner.md"
-    fm = _front_matter(inner)
-    assert fm["parent"] == "Pkg / Sub"
-    assert fm["grand_parent"] == "Code Documentation"
-    assert "`src/python/pkg/sub/inner.py`" in inner.read_text()
+    _run(src, out, "--packages", "pkg")
+    # listing pkg does not bring in pkg.sub
+    assert {p.name for p in out.iterdir()} == {"pkg.md", "pkg_top.md"}
 
     top = (out / "pkg_top.md").read_text()
     assert "under &lt;root>/x" in top          # module prose escaped too
     assert "``<kept>/y``" in top               # RST double-backtick span untouched
-    assert not any("deep" in p.name or "hidden" in p.name for p in out.iterdir())
-    assert "Tools" not in (out / "code_index.md").read_text()   # no tools, no pointer
 
 
-def test_tools_section_renders_docstring(tmp_path):
+def test_subpackage_is_listed_by_dotted_name(tmp_path):
+    src, _ = _tree(tmp_path)
+    out = tmp_path / "out"
+    _run(src, out, "--packages", "pkg.sub", "--parent", "Section")
+
+    index = _front_matter(out / "pkg_sub.md")
+    assert (index["title"], index["parent"]) == ("pkg.sub", "Section")
+    inner = out / "pkg_sub_inner.md"
+    fm = _front_matter(inner)
+    assert (fm["parent"], fm["grand_parent"]) == ("pkg.sub", "Section")
+    assert "`src/python/pkg/sub/inner.py`" in inner.read_text()
+
+
+def test_tool_page_renders_docstring(tmp_path):
     src, tool = _tree(tmp_path)
     out = tmp_path / "out"
-    _run(src, out, "--tools", tool)
-
-    index = out / "tools_index.md"
-    assert "parent" not in _front_matter(index)
-    assert "| [tool](tools_tool) | one line summary. |" in index.read_text()
-
-    assert "under [Tools](tools_index)" in (out / "code_index.md").read_text()
+    _run(src, out, "--tools", tool, "--parent", "Section")
 
     page = out / "tools_tool.md"
-    assert _front_matter(page)["parent"] == "Tools"
+    assert [p.name for p in out.iterdir()] == [page.name]
+    assert _front_matter(page)["parent"] == "Section"
     text = page.read_text()
     assert "&lt;sub-##>/viz/" in text          # prose escaped
     assert "`<kept>`" in text                  # code span untouched
@@ -84,24 +92,13 @@ def test_tools_section_renders_docstring(tmp_path):
     assert "def main" not in text              # a tool's functions are not listed
 
 
-def test_parent_nests_both_sections(tmp_path):
+def test_bad_list_is_a_loud_error_and_cleans_nothing(tmp_path):
     src, tool = _tree(tmp_path)
     out = tmp_path / "out"
-    _run(src, out, "--tools", tool, "--parent", "Code & Tools")
-
-    assert _front_matter(out / "code_index.md")["parent"] == "Code & Tools"
-    assert _front_matter(out / "tools_index.md")["parent"] == "Code & Tools"
-    # deeper pages keep their own parents
-    assert _front_matter(out / "pkg_sub.md")["parent"] == "Code Documentation"
-    assert _front_matter(out / "tools_tool.md")["parent"] == "Tools"
-
-
-def test_missing_tool_is_a_loud_error(tmp_path):
-    src, _ = _tree(tmp_path)
-    proc = subprocess.run(
-        [sys.executable, str(GENERATOR), str(src), "--output-dir",
-         str(tmp_path / "out"), "--tools", str(tmp_path / "nope.py")],
-        capture_output=True, text=True,
-    )
-    assert proc.returncode != 0
-    assert "nope.py" in proc.stderr
+    _write(out / "old.md", "kept")
+    assert "nope" in _fails(src, out, "--packages", "pkg", "nope")
+    # a directory without __init__.py is not a package, nor anything below it
+    assert "pkg.data.deep" in _fails(src, out, "--packages", "pkg.data.deep")
+    assert "nope.py" in _fails(src, out, "--tools", tool, tmp_path / "nope.py")
+    assert "nothing listed" in _fails(src, out)
+    assert [p.name for p in out.iterdir()] == ["old.md"]

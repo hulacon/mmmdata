@@ -89,7 +89,7 @@ DVARS_COLUMN: str = "std_dvars"
 # ---------------------------------------------------------------------------
 # Fallbacks used only when config/base.toml cannot be read. The live values
 # come from the ``[qc]`` section there — see ``neuroimaging.qc.qc_settings``.
-# Rationale and citations for each: docs/doc/qc-guidance.md.
+# Rationale and citations for each: docs/repo/qc-guidance.md.
 
 DEFAULT_QC_SETTINGS: dict[str, float] = {
     "fd_threshold": 0.5,

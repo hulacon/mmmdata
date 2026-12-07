@@ -1,9 +1,3 @@
----
-title: QC Review Guidance
-parent: Code & Tools
-nav_order: 10
----
-
 # QC review guidance
 
 Generated from `src/python/neuroimaging/qc_guidance.py`. Edit the

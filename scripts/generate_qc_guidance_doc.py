@@ -3,7 +3,7 @@
 
 The registry in ``src/python/neuroimaging/qc_guidance.py`` is the single
 source of truth: it drives the dashboard's tooltips and glossary, and this
-script renders the same content for the docs site so the guidance can be
+script renders the same content as a page in the repo so the guidance can be
 read, reviewed, and cited without opening a dashboard.
 
 Regenerate after editing the registry::
@@ -25,15 +25,7 @@ if str(REPO_PYTHON) not in sys.path:
 
 from neuroimaging.qc_guidance import guidance_markdown  # noqa: E402
 
-DEFAULT_OUTPUT = REPO_ROOT / "docs" / "doc" / "qc-guidance.md"
-
-FRONT_MATTER = """---
-title: QC Review Guidance
-parent: Code & Tools
-nav_order: 10
----
-
-"""
+DEFAULT_OUTPUT = REPO_ROOT / "docs" / "repo" / "qc-guidance.md"
 
 
 def main() -> int:
@@ -48,18 +40,13 @@ def main() -> int:
         help="Restrict to these modalities (repeatable). Default: all.",
     )
     ap.add_argument(
-        "--no-front-matter", action="store_true",
-        help="Omit the Jekyll front matter (for use outside the docs site).",
-    )
-    ap.add_argument(
         "--stdout", action="store_true",
         help="Print to stdout instead of writing a file.",
     )
     args = ap.parse_args()
 
     modalities = args.modality or ["bold", "T1w", "T2w", "dwi"]
-    body = guidance_markdown(modalities=modalities)
-    text = body if args.no_front_matter else FRONT_MATTER + body
+    text = guidance_markdown(modalities=modalities)
 
     if args.stdout:
         print(text)

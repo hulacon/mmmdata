@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
-"""Generate Jekyll-compatible markdown documentation from Python packages.
+"""Generate Jekyll-compatible markdown documentation from listed Python code.
 
-Walks a source tree, discovers packages and modules, extracts docstrings
-from functions and classes, and produces .md files for a Jekyll site using
-the just-the-docs theme.
+Only what is named on the command line gets pages: ``--packages`` for Python
+packages (one page per module, from its docstrings) and ``--tools`` for
+command-line scripts (one page each, from the module docstring). The site's
+list is in ``scripts/update_docs.sh``.
 
-Hierarchy (3 levels, matching just-the-docs sidebar limits):
+Hierarchy (3 levels, matching just-the-docs sidebar limits), with
+``--parent`` naming an existing page:
 
-    Code Documentation  (level 1 – code_index.md)
-    └── Package         (level 2 – <package>.md)
-        └── Module      (level 3 – <package>_<module>.md, items inline)
+    <parent>            (level 1 - a hand-written page)
+    |-- Package         (level 2 - <package>.md)
+    |   `-- Module      (level 3 - <package>_<module>.md, items inline)
+    `-- Tool            (level 2 - tools_<script>.md)
 
-Subpackages (``neuroimaging/glm``) would need a fourth level, so they are
-flattened into level-2 entries of their own ("Neuroimaging / GLM").
+A subpackage is listed by its dotted name (``pkg.sub``) and gets a level-2
+entry of its own; listing ``pkg`` does not include it.
 
-Command-line tools passed with ``--tools`` get a separate "Tools"
-section beside Code Documentation: one page per script, rendered from its module docstring. A tool's
-docstring is its user guide; its internal functions are not an API anyone
-calls, so they are not listed.
-
-``--parent`` nests both sections under an existing page (the site's
-"Code & Tools" section) instead of placing them at the top level.
+A tool's docstring is its user guide; its internal functions are not an API
+anyone calls, so they are not listed.
 """
 
 import ast
@@ -302,22 +300,6 @@ def _parse_parameters(lines: List[str]) -> List[Dict[str, str]]:
 # ---------------------------------------------------------------------------
 
 # Human-friendly display names for known packages
-_DISPLAY_OVERRIDES = {
-    "dcm2bids_config": "DCM2BIDS Config",
-    "raw2bids_converters": "Raw-to-BIDS Converters",
-    "core": "Core",
-    "glm": "GLM",
-    "resultsview": "Results View",
-    "mmmget": "mmmget",
-}
-
-
-def _pkg_display_name(name: str) -> str:
-    """Display name for a package; dotted subpackages join with " / "."""
-    return " / ".join(
-        _DISPLAY_OVERRIDES.get(part, part.replace("_", " ").title())
-        for part in name.split(".")
-    )
 
 
 class JekyllGenerator:
@@ -330,41 +312,6 @@ class JekyllGenerator:
         self.parent = parent
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-    # -- top-level index ---------------------------------------------------
-
-    def write_main_index(
-        self, packages: List[Dict[str, Any]], tools: List[Path] = ()
-    ) -> Path:
-        p = self.output_dir / "code_index.md"
-        with open(p, "w") as f:
-            f.write("---\n")
-            f.write("title: Code Documentation\n")
-            if self.parent:
-                f.write(f"parent: {self.parent}\n")
-            f.write(f"nav_order: {self.base_nav}\n")
-            f.write("has_children: true\n")
-            f.write("---\n\n")
-            f.write("# Code Documentation\n\n")
-            f.write(
-                "API reference for Python packages in the MMMData project.\n"
-                "This documentation is auto-generated from source docstrings.\n\n"
-            )
-            if tools:
-                names = ", ".join(f"`{t.stem}`" for t in tools)
-                f.write(
-                    f"Command-line tools ({names}) have their own guides "
-                    "under [Tools](tools_index).\n{: .note }\n\n"
-                )
-            for pkg in packages:
-                display = _pkg_display_name(pkg["name"])
-                f.write(f"### [{display}]({pkg['slug']})\n\n")
-                for mod in pkg["modules"]:
-                    f.write(
-                        f"- [{mod['name']}]({pkg['slug']}_{mod['name']})\n"
-                    )
-                f.write("\n")
-        return p
-
     # -- package index -----------------------------------------------------
 
     def write_package_index(
@@ -374,12 +321,13 @@ class JekyllGenerator:
         nav_order: int,
     ) -> Path:
         pkg_name, slug = pkg["name"], pkg["slug"]
-        display = _pkg_display_name(pkg_name)
+        display = pkg_name
         p = self.output_dir / f"{slug}.md"
         with open(p, "w") as f:
             f.write("---\n")
             f.write(f"title: {display}\n")
-            f.write("parent: Code Documentation\n")
+            if self.parent:
+                f.write(f"parent: {self.parent}\n")
             f.write(f"nav_order: {nav_order}\n")
             f.write("has_children: true\n")
             f.write("---\n\n")
@@ -403,14 +351,15 @@ class JekyllGenerator:
         mod: Dict[str, Any],
         nav_order: float,
     ) -> Path:
-        display = _pkg_display_name(pkg["name"])
+        display = pkg["name"]
         fname = f"{pkg['slug']}_{mod['name']}.md"
         p = self.output_dir / fname
         with open(p, "w") as f:
             f.write("---\n")
             f.write(f"title: {mod['name']}\n")
             f.write(f"parent: {display}\n")
-            f.write("grand_parent: Code Documentation\n")
+            if self.parent:
+                f.write(f"grand_parent: {self.parent}\n")
             f.write(f"nav_order: {nav_order}\n")
             f.write("---\n\n")
             f.write(f"# {mod['name']}\n\n")
@@ -444,38 +393,17 @@ class JekyllGenerator:
     # -- tools (command-line scripts) --------------------------------------
 
     def write_tools(self, tools: List[Path], nav_order: int) -> List[Path]:
-        """Write the Tools section: an index plus one page per script."""
+        """Write one page per script, from *nav_order* on."""
         written = []
-        p = self.output_dir / "tools_index.md"
-        with open(p, "w") as f:
-            f.write("---\n")
-            f.write("title: Tools\n")
-            if self.parent:
-                f.write(f"parent: {self.parent}\n")
-            f.write(f"nav_order: {nav_order}\n")
-            f.write("has_children: true\n")
-            f.write("---\n\n")
-            f.write("# Tools\n\n")
-            f.write(
-                "Command-line tools in the MMMData repository. Each page is "
-                "the tool's own\nguide, auto-generated from its module "
-                "docstring.\n\n"
-            )
-            f.write("| Tool | Description |\n")
-            f.write("|------|-------------|\n")
-            for tool in tools:
-                short = _tool_summary(DocExtractor(tool).module_docstring())
-                f.write(f"| [{tool.stem}](tools_{tool.stem}) | {short} |\n")
-        written.append(p)
-
         for idx, tool in enumerate(tools):
             doc = DocExtractor(tool).module_docstring()
             p = self.output_dir / f"tools_{tool.stem}.md"
             with open(p, "w") as f:
                 f.write("---\n")
                 f.write(f"title: {tool.stem}\n")
-                f.write("parent: Tools\n")
-                f.write(f"nav_order: {idx + 1}\n")
+                if self.parent:
+                    f.write(f"parent: {self.parent}\n")
+                f.write(f"nav_order: {nav_order + idx}\n")
                 f.write("---\n\n")
                 f.write(f"# {tool.stem}\n\n")
                 f.write(f"**Source:** `{_repo_relative(tool)}` · every flag: "
@@ -556,12 +484,6 @@ def _repo_relative(path: Path) -> str:
         return Path(path).name
 
 
-def _tool_summary(docstring: str) -> str:
-    """First line of a tool docstring, minus a leading ``name.py — ``."""
-    first = docstring.strip().split("\n")[0]
-    return re.sub(r"^\S+\.py\s+[—-]+\s+", "", first)[:100]
-
-
 # A code span: a backtick run, then anything, then a run of the same length
 # (so RST-style ``double`` spans are matched whole).
 _CODE_SPAN = re.compile(r"(`+).*?(?<!`)\1(?!`)")
@@ -597,8 +519,8 @@ def _escape_prose(text: str) -> str:
 def discover_packages(src_root: Path) -> List[Dict[str, Any]]:
     """Find packages (directories with ``__init__.py``) under *src_root*.
 
-    Subpackages are included and flattened: ``neuroimaging/glm`` becomes
-    package ``neuroimaging.glm`` with page slug ``neuroimaging_glm``.
+    Subpackages are entries of their own, with a dotted name: ``pkg/sub``
+    is package ``pkg.sub`` with page slug ``pkg_sub``.
     """
     packages = []
     for init in sorted(src_root.rglob("__init__.py")):
@@ -643,6 +565,12 @@ def main():
         help="Root directory containing Python packages (e.g. src/python)",
     )
     parser.add_argument(
+        "--packages",
+        nargs="+",
+        default=[],
+        help="Packages to document, by dotted name (default: none)",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("docs/doc/code"),
@@ -664,16 +592,30 @@ def main():
         type=Path,
         nargs="+",
         default=[],
-        help="Command-line scripts to document in a Tools section",
+        help="Command-line scripts to document, one page each (default: none)",
     )
     parser.add_argument(
         "--parent",
         default="",
-        help="Title of the page to nest Code Documentation and Tools under "
+        help="Title of the page to nest every package and tool under "
              "(default: top level)",
     )
 
     args = parser.parse_args()
+
+    # Check the whole list before writing or cleaning anything.
+    if not args.packages and not args.tools:
+        parser.error("nothing listed: pass --packages and/or --tools")
+    found = {p["name"]: p for p in discover_packages(args.source_root)}
+    unknown = [n for n in args.packages if n not in found]
+    if unknown:
+        parser.error(f"--packages: not a package under {args.source_root}: "
+                     f"{', '.join(unknown)}")
+    missing = [str(t) for t in args.tools if not t.is_file()]
+    if missing:
+        parser.error(f"--tools: no such file: {', '.join(missing)}")
+    packages = [found[n] for n in args.packages]
+
     gen = JekyllGenerator(args.output_dir, args.nav_order, args.parent)
 
     # Optionally clean stale output
@@ -682,12 +624,6 @@ def main():
             old.unlink()
             print(f"  removed {old.name}")
 
-    packages = discover_packages(args.source_root)
-    if not packages:
-        print(f"No packages found under {args.source_root}")
-        return
-
-    all_pkg_info: List[Dict[str, Any]] = []
     written: set = set()
 
     for pkg_idx, pkg in enumerate(packages):
@@ -725,31 +661,11 @@ def main():
             if page.name in written:
                 raise SystemExit(f"page name collision: {page.name}")
             written.add(page.name)
-            all_pkg_info.append(
-                {"name": pkg["name"], "slug": pkg["slug"],
-                 "modules": mod_infos}
-            )
+        else:
+            raise SystemExit(f"--packages: nothing to document in {pkg['name']}")
 
-    if all_pkg_info:
-        gen.write_main_index(all_pkg_info, args.tools)
-        total = sum(
-            len(m["functions"]) + len(m["classes"])
-            for p in all_pkg_info
-            for m in p["modules"]
-        )
-        print(
-            f"\nDone — {len(all_pkg_info)} packages, {total} documented items"
-        )
-    else:
-        print("No documentable items found")
-
-    if args.tools:
-        missing = [t for t in args.tools if not t.is_file()]
-        if missing:
-            raise SystemExit(f"--tools: no such file: {missing}")
-        # Tools sits beside Code Documentation, after the packages' range
-        gen.write_tools(args.tools, args.nav_order + len(packages) + 1)
-        print(f"Tools — {len(args.tools)} page(s)")
+    gen.write_tools(args.tools, args.nav_order + len(packages) + 1)
+    print(f"\nDone: {len(packages)} package(s), {len(args.tools)} tool(s)")
 
 
 if __name__ == "__main__":
