@@ -163,7 +163,7 @@ exclude = [
     # reads image files, cannot see it. mmmview rebuilds them on a copy.
     "derivatives/nilearn_glm/*/viz/*", "derivatives/prf/*/viz/*",
     # Whole-fit GLMsingle pickles: most of the tree's bytes, and reading one means
-    # unpickling it. The TYPED betas ship per run under sub-##/ses-##/func/.
+    # unpickling it. The betas ship per run under sub-##/ses-##/func/.
     "derivatives/glmsingle_tb/*/glmsingle_outputs/*",
     "derivatives/*.lock",
 ]
