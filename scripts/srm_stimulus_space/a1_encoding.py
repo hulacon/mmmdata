@@ -67,7 +67,12 @@ DERIV_ROOT = BIDS_ROOT / "derivatives"
 SUBJECTS = ["sub-03", "sub-04", "sub-05"]
 ROI_NAMES = ["EVC", "EAC", "Hippocampus", "AG", "Precuneus", "mPFC"]
 TR = 1.5
-HRF_SHIFT_S = 4.5              # the rawTR cache's +3 TR alignment shift
+# The rawTR cache's +3 TR alignment shift. It describes the shift
+# pattern_similarity built that cache with, so it is not read from
+# [mmmget] hrf_shift_s (2026-12-04, mmmget-features settle 8): a config change
+# would not change the cache. tests/test_hrf_shift_constants.py fails if it and
+# the config disagree.
+HRF_SHIFT_S = 4.5
 FEATURE_DT = 0.5               # extractor frame grid (stated in sidecars)
 N_MOVIES = 60
 N_PERMUTATIONS = 1000

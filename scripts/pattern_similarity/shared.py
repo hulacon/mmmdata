@@ -57,7 +57,12 @@ RESULTS_DIR = PS_ROOT / "results"
 QC_DIR = PS_ROOT / "qc"
 FIGURES_DIR = PS_ROOT / "figures"
 
-HRF_SHIFT_TRS = 3          # +4.5 s hemodynamic shift, both paradigms (plan D2)
+# +4.5 s hemodynamic shift, both paradigms (plan D2). Kept as a constant, not
+# read from [mmmget] hrf_shift_s (2026-12-04, mmmget-features settle 8): this
+# settled analysis built its rawTR cache at +3 TRs and the cache records no
+# shift, so a config change must not move it away from that cache.
+# tests/test_hrf_shift_constants.py fails if it and the config disagree.
+HRF_SHIFT_TRS = 3
 SEED = 20260810            # RNG seed for different-item draws (plan D4)
 N_DIFF_DRAWS = 10          # surrogate draws per same-item pair (plan D4)
 NAT_CHUNK_S = 4.5          # NAT GLMsingle pseudo-trial duration (plan D7)
