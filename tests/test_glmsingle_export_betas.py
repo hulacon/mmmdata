@@ -220,3 +220,30 @@ def test_the_out_root_redirects_a_test_export(fit, tmp_path):
     ex.main(["--subject", "01", "--arm", "enc", "--space", "mni", "--out", str(tmp_path / "scratch")])
     assert (tmp_path / "scratch" / "sub-01" / "ses-01" / "func").is_dir()
     assert not (fit["bids"] / "derivatives" / "glmsingle_tb" / "sub-01" / "ses-01").exists()
+
+
+def test_another_beta_type_is_read_from_its_own_fit_file_and_named_by_it(fit):
+    bids = fit["bids"]
+    vol, sb = fit["vol"] + 10, fit["sb"] + 10
+    arm = bids / "derivatives" / "glmsingle_tb" / "sub-01" / "enc" / "glmsingle_outputs"
+    surf = bids / "derivatives" / ex.SURFACE_TREE / "sub-01" / "enc" / "glmsingle_outputs"
+    np.save(arm / "TYPEB_FITHRF.npy", {"betasmd": vol}, allow_pickle=True)
+    np.save(surf / "TYPEB_FITHRF.npy", {"betasmd": sb[:, None, None, :]}, allow_pickle=True)
+    ex.main(["--subject", "01", "--arm", "enc"])
+    ex.main(["--subject", "01", "--arm", "enc", "--type", "TYPEB"])  # TYPED exports do not block it
+
+    def out(space, ext, desc):
+        return (bids / "derivatives/glmsingle_tb/sub-01/ses-01/func"
+                / (ex.stem("sub-01", "ses-01", "memory", "run-02", "enc", space, desc) + ext))
+
+    for desc, v, s in (("TYPEB", vol, sb), ("TYPED", fit["vol"], fit["sb"])):
+        np.testing.assert_array_equal(
+            np.asarray(nib.load(str(out(ex.SPACE_MNI, ".nii.gz", desc))).dataobj), v[..., [3, 4]])
+        np.testing.assert_array_equal(
+            np.asarray(nib.load(str(out(ex.SPACE_GRAY, ".dscalar.nii", desc))).dataobj),
+            ex.grayordinate_betas(s[:, [3, 4]], _vertex_index(), fit["table"], v[..., [3, 4]], N_HEMI))
+        for space in (ex.SPACE_MNI, ex.SPACE_GRAY):
+            side = json.loads(out(space, ".json", desc).read_text())
+            assert side["GLMsingleType"] == ex.TYPES[desc]
+            assert all(Path(x["path"]).name == ex.TYPES[desc] + ".npy" for x in side["Sources"])
+            assert ("Caveat" in side) == (desc == "TYPED")

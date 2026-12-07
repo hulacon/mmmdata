@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export one GLMsingle TB fit's TYPED betas per run, under BIDS names the catalog indexes.
+"""Export one GLMsingle TB fit's betas per run, under BIDS names the catalog indexes.
 
 GLMsingle keeps a fit's single-trial betas (``betasmd``) inside one pickled
 dict (``glmsingle_outputs/TYPED_FITHRF_GLMDENOISE_RR.npy``, ~12 GB for a
@@ -8,7 +8,7 @@ read one run's trials without loading all of it. ``mmmget.betas()`` finds
 betas through the catalog only, so this writes each run's columns of the fit
 as its own files under the fit's tree:
 
-    <tree>/sub-##/ses-##/func/
+    <tree>/sub-##/ses-##/func/      (``--type TYPEB`` / ``TYPEC``: desc-TYPEB / desc-TYPEC)
       <run>_arm-<arm>_space-MNI152NLin2009cAsym_res-2_desc-TYPED_betas.nii.gz
           4-D float32, one volume per trial, the fit's grid (every voxel the
           fit ran over, air included; nothing is masked)
@@ -39,6 +39,7 @@ run it under sbatch. Existing exports are kept unless ``--force``.
 
 Usage:
     python glmsingle_export_betas.py --subject sub-## --arm enc [--space both]
+        [--type TYPED|TYPEC|TYPEB]
         [--tree <glmsingle_tb tree>] [--surface-tree <surface refit tree>]
         [--out <alternative output root, e.g. scratch, for a test export>]
 """
@@ -64,8 +65,12 @@ _FS = str(Path(__file__).resolve().parent / "functional_space")
 
 SPACE_MNI = "MNI152NLin2009cAsym_res-2"
 SPACE_GRAY = "fsaverage6"
+#: Beta type (the ``desc-`` label) -> GLMsingle's output name. TYPEB fits an
+#: HRF per voxel, TYPEC adds GLMdenoise, TYPED adds ridge (fracridge).
+TYPES = {"TYPEB": "TYPEB_FITHRF", "TYPEC": "TYPEC_FITHRF_GLMDENOISE",
+         "TYPED": "TYPED_FITHRF_GLMDENOISE_RR"}
 DESC = "TYPED"
-FIT_FILE = "TYPED_FITHRF_GLMDENOISE_RR.npy"
+FIT_FILE = TYPES[DESC] + ".npy"
 #: The arms written by default: the final fits (TB + ses-30 FIN for retrieval).
 #: The ``-tbonly`` retrieval fits are exported only when named.
 DEFAULT_ARMS = ("enc", "ret-image", "ret-word")
@@ -106,10 +111,11 @@ def run_groups(trials: pd.DataFrame) -> list[tuple[str, str, str, np.ndarray]]:
     return out
 
 
-def stem(subject: str, session: str, task: str, run: str, arm: str, space: str) -> str:
-    """``sub-##_ses-##_task-T_run-##_arm-A_space-S_desc-TYPED_betas`` (no extension)."""
+def stem(subject: str, session: str, task: str, run: str, arm: str, space: str,
+         desc: str = DESC) -> str:
+    """``sub-##_ses-##_task-T_run-##_arm-A_space-S_desc-<type>_betas`` (no extension)."""
     return (f"sub-{_bare(subject, 'sub')}_ses-{_bare(session, 'ses')}_task-{task}"
-            f"_run-{_bare(run, 'run')}_arm-{arm}_space-{space}_desc-{DESC}_betas")
+            f"_run-{_bare(run, 'run')}_arm-{arm}_space-{space}_desc-{desc}_betas")
 
 
 def grayordinate_betas(surface: np.ndarray, vertex_index: pd.DataFrame, table: pd.DataFrame,
@@ -244,6 +250,7 @@ def main(argv=None) -> int:
     ap.add_argument("--arm", required=True)
     ap.add_argument("--space", choices=("mni", "grayordinate", "both"), default="both",
                     help="which betas to write (grayordinate only where a surface refit exists)")
+    ap.add_argument("--type", choices=sorted(TYPES), default=DESC, help="which GLMsingle betas")
     ap.add_argument("--tree", default=None, help="GLMsingle tree; default <output_dir>/glmsingle_tb")
     ap.add_argument("--surface-tree", default=None,
                     help=f"surface refit tree; default <output_dir>/{SURFACE_TREE}")
@@ -261,7 +268,8 @@ def main(argv=None) -> int:
     out_root = Path(args.out) if args.out else tree
     sub = f"sub-{_bare(args.subject, 'sub')}"
     arm_dir = tree / sub / args.arm
-    src = arm_dir / "glmsingle_outputs" / FIT_FILE
+    fit_file = TYPES[args.type] + ".npy"
+    src = arm_dir / "glmsingle_outputs" / fit_file
     if not src.exists():
         sys.exit(f"ERROR: {src} missing; nothing to export")
     trials = pd.read_csv(arm_dir / "trial_info.csv", dtype={"mmmId": str})
@@ -274,7 +282,7 @@ def main(argv=None) -> int:
     surf_dir = surf_tree / sub / args.arm
     want_mni = args.space in ("mni", "both")
     want_gray = args.space in ("grayordinate", "both")
-    if want_gray and not (surf_dir / "glmsingle_outputs" / FIT_FILE).exists():
+    if want_gray and not (surf_dir / "glmsingle_outputs" / fit_file).exists():
         if args.space == "grayordinate":
             sys.exit(f"ERROR: {sub}/{args.arm} has no surface refit under {surf_tree}")
         print(f"{sub}/{args.arm}: no surface refit; volume betas only", flush=True)
@@ -282,27 +290,28 @@ def main(argv=None) -> int:
 
     def target(ses, run, task, space, ext):
         d = out_root / sub / f"ses-{_bare(ses, 'ses')}" / "func"
-        return d / (stem(sub, ses, task, run, args.arm, space) + ext)
+        return d / (stem(sub, ses, task, run, args.arm, space, args.type) + ext)
 
     spaces = [(SPACE_MNI, ".nii.gz")] * want_mni + [(SPACE_GRAY, ".dscalar.nii")] * want_gray
     todo = [(g, sp, ext) for g in groups for sp, ext in spaces
             if args.force or not target(g[0], g[1], g[2], sp, ext).exists()]
     if not todo:
-        print(f"{sub}/{args.arm}: every export exists; --force to rewrite")
+        print(f"{sub}/{args.arm} {args.type}: every export exists; --force to rewrite")
         return 0
 
     common = {
         "Description": "GLMsingle single-trial betas (betasmd) of one run, split out of a "
                        "whole-fit pickle; trials are the rows of the companion .tsv",
-        "GLMsingleType": "TYPED_FITHRF_GLMDENOISE_RR",
+        "GLMsingleType": TYPES[args.type],
         "Units": "percent signal change (GLMsingle betasmd)",
         "Arm": args.arm,
         "FitRuns": meta.get("run_labels"),
         "FitTrials": int(len(trials)),
         "CodeVersion": code_version(),
-        "Caveat": "TYPED's ridge step leaks part of a neighbouring trial into each beta; "
-                  "the arm's operator/ maps measure it",
     }
+    if args.type == "TYPED":
+        common["Caveat"] = ("TYPED's ridge step leaks part of a neighbouring trial into each beta; "
+                            "the arm's operator/ maps measure it")
     import nibabel as nib
 
     vol = None
@@ -330,7 +339,7 @@ def main(argv=None) -> int:
         s_trials = pd.read_csv(surf_dir / "trial_info.csv", dtype={"mmmId": str})
         if not s_trials.equals(trials):
             sys.exit(f"ERROR: {surf_dir}/trial_info.csv differs from the volume fit's")
-        s_src = surf_dir / "glmsingle_outputs" / FIT_FILE
+        s_src = surf_dir / "glmsingle_outputs" / fit_file
         sb = load_betasmd(s_src)
         sb = sb.reshape(sb.shape[0], -1)
         if sb.shape[1] != len(trials):
@@ -356,7 +365,7 @@ def main(argv=None) -> int:
         write_tsv(trial_table(trials, cols), path.with_name(base + ".tsv"))
         write_json(side, path.with_name(base + ".json"))
         print(f"  {path.relative_to(out_root)}  ({cols.size} trials)", flush=True)
-    print(f"{sub}/{args.arm}: wrote {len(todo)} exports under {out_root}")
+    print(f"{sub}/{args.arm} {args.type}: wrote {len(todo)} exports under {out_root}")
     return 0
 
 

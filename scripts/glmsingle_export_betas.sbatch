@@ -12,7 +12,7 @@
 #SBATCH --error=/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata/logs/glmsingle_export_betas_%A_%a.err
 
 #==============================================================================
-# Export the final TB GLMsingle fits' TYPED betas per run, under BIDS names, so
+# Export the final TB GLMsingle fits' betas per run, under BIDS names, so
 # the catalog lists them and mmmget.betas() can read them. One unit = one
 # subject x arm. Writes into <output_dir>/glmsingle_tb/sub-##/ses-##/func/;
 # rebuild the catalog afterwards.
@@ -23,6 +23,8 @@
 # Usage:
 #   sbatch scripts/glmsingle_export_betas.sbatch
 #   sbatch --array=3 scripts/glmsingle_export_betas.sbatch   # one unit
+#   sbatch --export=ALL,BETA_TYPE=TYPEB scripts/glmsingle_export_betas.sbatch
+#                                  # TYPEB or TYPEC; default TYPED, what betas() reads
 #==============================================================================
 
 set -euo pipefail
@@ -32,13 +34,16 @@ ARMS=(enc ret-image ret-word)
 SUBJECT=${SUBJECTS[$((SLURM_ARRAY_TASK_ID / 3))]}
 ARM=${ARMS[$((SLURM_ARRAY_TASK_ID % 3))]}
 
-echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID} on ${SLURMD_NODENAME}: ${SUBJECT} ${ARM}; start $(date)"
+BETA_TYPE="${BETA_TYPE:-TYPED}"
+echo "Job ${SLURM_JOB_ID} task ${SLURM_ARRAY_TASK_ID} on ${SLURMD_NODENAME}: ${SUBJECT} ${ARM} ${BETA_TYPE}; start $(date)"
 
-export REPO_ROOT="/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata"
+# REPO_ROOT=<worktree> runs unmerged code; the venv is always the shared checkout's
+export REPO_ROOT="${REPO_ROOT:-/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata}"
 source "${REPO_ROOT}/scripts/load_config.sh"
-source "${REPO_ROOT}/.venv/bin/activate"
+source "/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata/.venv/bin/activate"
+export PYTHONPATH="${REPO_ROOT}/src/python${PYTHONPATH:+:$PYTHONPATH}"
 export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2
 
-python "${REPO_ROOT}/scripts/glmsingle_export_betas.py" --subject "${SUBJECT}" --arm "${ARM}"
+python "${REPO_ROOT}/scripts/glmsingle_export_betas.py" --subject "${SUBJECT}" --arm "${ARM}" --type "${BETA_TYPE}"
 
 echo "End Time: $(date)"

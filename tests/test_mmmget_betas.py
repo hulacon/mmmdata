@@ -88,6 +88,15 @@ def test_volume_betas_are_the_fits_columns_for_the_run(env):
     assert t["stimulus_id"].tolist() == ["img20", "img21"]
 
 
+def test_other_beta_types_in_the_tree_do_not_reach_betas(env):
+    out = env["bids"] / "derivatives" / "glmsingle_tb" / "sub-01" / "enc" / "glmsingle_outputs"
+    np.save(out / "TYPEB_FITHRF.npy", {"betasmd": env["vol"] + 10}, allow_pickle=True)
+    ex.main(["--subject", "01", "--arm", "enc", "--space", "mni", "--type", "TYPEB"])
+    index_tree(env["bids"])
+    b = mmmget.betas(_run(env["bids"], 2), variant=FMRIPREP)
+    np.testing.assert_array_equal(b.data, np.moveaxis(env["vol"][..., [3, 4]], -1, 0).reshape(2, -1))
+
+
 def test_fmriprep_betas_are_recorded_as_non_standard(env):
     mmmget.betas(_run(env["bids"], 1), variant=FMRIPREP)
     rec = [r for r in mmmget.provenance_records() if r["getter"] == "betas"]
