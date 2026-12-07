@@ -79,11 +79,12 @@ class ShareConfig:
     include: tuple[str, ...]
     exclude: tuple[str, ...]
     stimulus_media: tuple[str, ...] = ()
+    withheld: tuple[str, ...] = ()
 
 
 def load_share_config(config_dir: str | Path | None = None) -> ShareConfig:
     """Read ``[share]`` from ``config/*.toml``; every key but ``stimulus_media``
-    is required."""
+    and ``withheld`` is required."""
     from core.config import load_config
 
     cfg = load_config(config_dir=config_dir).get("share")
@@ -94,7 +95,8 @@ def load_share_config(config_dir: str | Path | None = None) -> ShareConfig:
         raise StageError(f"[share] is missing {', '.join(missing)}")
     return ShareConfig(share_dir=Path(cfg["share_dir"]), top_files=tuple(cfg["top_files"]),
                        include=tuple(cfg["include"]), exclude=tuple(cfg["exclude"]),
-                       stimulus_media=tuple(cfg.get("stimulus_media", ())))
+                       stimulus_media=tuple(cfg.get("stimulus_media", ())),
+                       withheld=tuple(cfg.get("withheld", ())))
 
 
 def check_share_root(share_root: str | Path, cfg: ReleaseConfig) -> Path:

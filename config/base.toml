@@ -175,6 +175,9 @@ stimulus_media = [
     "derivatives/stimuli_features/movies/*/audio.m4a",
     "derivatives/stimuli_features/tb/*/audio.m4a",
 ]
+# Derivative trees the docs describe as existing but not distributed. Any other
+# tree the docs name must be in the share (share_tree.py docs).
+withheld = []
 
 [slurm]
 # Default SLURM configuration
