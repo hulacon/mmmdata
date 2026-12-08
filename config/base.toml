@@ -76,6 +76,16 @@ teaching_dir = "/gpfs/projects/hulacon/shared/teaching/brainfeatures"
 # task. Raters appear only as IDs. Outside the BIDS root; must exist.
 labels_dir = "/gpfs/projects/hulacon/shared/human-labels"
 
+# Film features that don't come from a *2psy extractor (src/python/filmfeatures,
+# src/python/modelrate): <set>/<version>/ with a CSV and its .meta.json. Kept
+# apart from derivatives/stimuli_features, which holds extractor output only.
+# Outside the BIDS root; must exist.
+film_features_dir = "/gpfs/projects/hulacon/shared/film-features"
+
+# Detected shot cuts, one row per candidate cut (films and external corpora).
+# `classifier_accept` marks the cuts to use as events; a generated table.
+film_cuts_table = "/gpfs/projects/hulacon/shared/psytwill/fit-corpora/space-timescale/cuts/cut_schema_v1.parquet"
+
 # MATLAB toolboxes for the pRF fit (analyzePRF + its knkutils dependency),
 # pinned clones outside the BIDS tree; commits are recorded in every fit
 # sidecar. fit_prf_analyzeprf.sbatch exports them for prf_analyzeprf_fit.m.
