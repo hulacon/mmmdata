@@ -2309,7 +2309,7 @@ class TestStimfeatVerb:
         """render() stubbed: the dashboards shell out to the stimfeat env."""
         calls = []
 
-        def fake(plan, force=False):
+        def fake(plan, force=False, progress=False):
             calls.append(plan)
             touch(plan.out, "<html></html>")
             return plan.out, True
@@ -2444,6 +2444,51 @@ class TestFeatureDirectories:
         assert self.open_dir(roots, monkeypatch, d, *args, answers=answers,
                              tty=tty) == 0
         assert not built and (d / "viz" / "browse.html").exists()
+
+
+class TestProgress:
+    def run(self, code, progress, monkeypatch):
+        monkeypatch.setattr(mmmview, "PROGRESS_EVERY", 0.05)
+        return mmmview.run_renderer([sys.executable, "-c", code], progress)
+
+    # prints without flushing, then works: the line must still arrive
+    SLOW = "import time; print('film-a: step 1'); time.sleep({}); {}"
+
+    def test_live_line_shows_the_last_output(self, monkeypatch, capsys):
+        got = self.run(self.SLOW.format(1.5, "pass"), True, monkeypatch)
+        assert got == (0, "")
+        err = capsys.readouterr().err
+        assert "0:01  film-a: step 1" in err
+        assert err.endswith("\r\x1b[K")            # cleared
+        assert "\n" not in err
+
+    def test_quiet_without_a_terminal(self, monkeypatch, capsys):
+        self.run(self.SLOW.format(0.2, "pass"), False, monkeypatch)
+        got = capsys.readouterr()
+        assert got.out == got.err == ""
+
+    @pytest.mark.parametrize("progress", [True, False])
+    def test_failure_keeps_all_of_stderr(self, monkeypatch, progress):
+        code, err = self.run("import sys; [print('line', i, file=sys.stderr) "
+                             "for i in range(20000)]; sys.exit(3)",
+                             progress, monkeypatch)
+        assert code == 3
+        assert len(err.splitlines()) == 20000
+
+    def test_interrupt_stops_the_renderer(self, monkeypatch):
+        procs, popen = [], mmmview.subprocess.Popen
+
+        def spy(*a, **k):
+            procs.append(popen(*a, **k))
+            return procs[-1]
+
+        def ctrl_c():
+            raise KeyboardInterrupt
+        monkeypatch.setattr(mmmview.subprocess, "Popen", spy)
+        monkeypatch.setattr(mmmview.shutil, "get_terminal_size", ctrl_c)
+        with pytest.raises(KeyboardInterrupt):
+            self.run("import time; time.sleep(60)", True, monkeypatch)
+        assert procs[0].poll() is not None
 
 
 class TestHardLinkedOutputs:

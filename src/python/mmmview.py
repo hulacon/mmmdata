@@ -121,6 +121,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from dataclasses import dataclass, field
@@ -1293,9 +1294,64 @@ def _outputs(plan):
     return [plan.out, d / "viewer.meta.json", *sorted(d.glob("data/*.js"))]
 
 
-def render(plan, force=False):
+PROGRESS_EVERY = 1.0               # seconds between updates of the live line
+
+
+def run_renderer(command, progress=False):
+    """Run an external renderer and return (exit code, its stderr). With
+    *progress*, one line on the terminal shows the time so far and the last
+    thing the renderer printed, and is cleared at the end."""
+    # unbuffered: a Python renderer writing to a pipe otherwise holds its
+    # output back until it has several kB of it
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True,
+                            errors="replace",
+                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    last, err = ["starting"], []
+
+    def read(stream, keep):
+        for line in stream:         # text mode also splits on \r (tqdm)
+            if keep is not None:
+                keep.append(line)
+            if line.strip():
+                last[0] = line.strip()
+
+    readers = [threading.Thread(target=read, args=a, daemon=True)
+               for a in ((proc.stdout, None), (proc.stderr, err))]
+    for t in readers:
+        t.start()
+    start = time.monotonic()
+    try:
+        while True:
+            try:
+                proc.wait(PROGRESS_EVERY if progress else None)
+                break
+            except subprocess.TimeoutExpired:
+                s = int(time.monotonic() - start)
+                text = "".join(c if c.isprintable() else " " for c in
+                               f"  {s // 60}:{s % 60:02d}  {last[0]}")
+                width = shutil.get_terminal_size().columns - 1
+                sys.stderr.write(f"\r\x1b[K{text[:width]}")
+                sys.stderr.flush()
+    except BaseException:           # Ctrl-C: do not leave it running
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        if progress:
+            sys.stderr.write("\r\x1b[K")
+            sys.stderr.flush()
+    for t in readers:
+        t.join()
+    proc.stdout.close()
+    proc.stderr.close()
+    return proc.returncode, "".join(err)
+
+
+def render(plan, force=False, progress=False):
     """Build the plan's output. Returns (out_path, built) where built is
-    False when an up-to-date output was reused."""
+    False when an up-to-date output was reused. *progress* shows a live line
+    while an external renderer runs; the server never asks for it."""
     if not force and is_current(plan):
         return plan.out, False
     plan.out.parent.mkdir(parents=True, exist_ok=True)
@@ -1303,12 +1359,12 @@ def render(plan, force=False):
         detach(out)
     if plan.renderer in ("features", "movies"):
         try:
-            res = subprocess.run(plan.command, capture_output=True, text=True)
+            code, err = run_renderer(plan.command, progress)
         except OSError as exc:
             raise RenderError(f"cannot run {plan.command[0]}: {exc}")
-        if res.returncode != 0:
+        if code != 0:
             raise RenderError(f"{' '.join(shlex.quote(c) for c in plan.command)}"
-                              f"\n{res.stderr.strip()}")
+                              f"\n{err.strip()}")
         if not plan.out.exists():
             raise RenderError(f"{plan.command[0]} exited 0 but wrote no "
                               f"{plan.out}")
@@ -3189,11 +3245,14 @@ def _render_and_open(plans, opts, no_open, index_features=False):
     for plan in plans:
         for m in plan.messages:
             print(f"mmmview: note: {m}", file=sys.stderr)
-        if plan.renderer == "movies" and (opts.force or not is_current(plan)):
-            print(f"building {plan.out} (the full film set takes about 8 "
-                  "minutes on 4 cores)", flush=True)
+        if (plan.renderer in ("features", "movies")
+                and (opts.force or not is_current(plan))):
+            print(f"building {plan.out}"
+                  + (" (the full film set takes about 8 minutes on 4 cores)"
+                     if plan.renderer == "movies" else ""), flush=True)
         try:
-            out, built = render(plan, force=opts.force)
+            out, built = render(plan, force=opts.force,
+                                progress=sys.stderr.isatty())
         except RenderError as exc:
             print(f"mmmview: renderer failed for {plan.out.name}:\n{exc}",
                   file=sys.stderr)
