@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     for r in report.refused:
         print(f"  refused {r['task_id']} row {r['entry_id']} ({r['rater_id']}): {r['problem']}")
     if report.held_back:
-        print(f"{report.held_back} row(s) were held back before export: their authors have no valid rater ID")
+        print(f"{report.held_back} row(s) were held back at export; the export page lists why")
     print("dry run: nothing written" if args.dry_run else f"wrote {len(report.written)} files")
     return 1 if report.refused else 0
 
