@@ -222,7 +222,7 @@ def _tsv(rows: list[dict[str, str]], columns: list[str]) -> bytes:
     return "".join("\t".join(line) + "\n" for line in lines).encode("utf-8")
 
 
-def _write(path: Path, data: bytes) -> Path:
+def write_file(path: Path, data: bytes) -> Path:
     """Write beside the target and rename, so a reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".partial.{os.getpid()}.{path.name}")
@@ -340,8 +340,8 @@ def ingest(export: str | Path, labels_dir: str | Path | None = None, registry_di
         ]
     if not dry_run:
         if not kept_export.exists():
-            _write(kept_export, data).chmod(0o440)
-        report.written = [kept_export] + [_write(p, d) for p, d in files]
+            write_file(kept_export, data).chmod(0o440)
+        report.written = [kept_export] + [write_file(p, d) for p, d in files]
     return report
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from labels import IngestError, SpecError, ingest, load_task, read_ratings
+from labels import IngestError, SpecError, ingest, load_task, publish, read_ratings
 from labels.__main__ import main
 
 REPO = Path(__file__).resolve().parents[1]
@@ -112,7 +112,9 @@ def test_guide_examples_are_valid(site):
     (RAT, "[questions.comment]", "[questions.rater_id]", "already has a column"),
     (SEG, 'within = "B"', 'within = "C"', "declared above"),
     (SEG, "[levels.B.questions.label]", "[levels.B.questions.start]", "built in"),
-    (SEG, "max_s = 45", "max_s = -1", "positive"),
+    (SEG, "\nmax_s = 45", "\nmax_s = -1", "positive"),
+    (SEG, 'name   = "Steps"\n', "", "needs a name"),
+    (RAT, 'title        = "Rating pictures"\n', "", "title"),
 ])
 def test_bad_spec_is_refused(site, task_id, old, new, says):
     site.edit(task_id, old, new)
@@ -134,6 +136,51 @@ def test_items_must_be_registered_once_with_a_length(site, items, says):
     (site.spec(SEG) / "items.tsv").write_text(f"stimulus_id\n{items}\n")
     with pytest.raises(SpecError, match=says):
         site.load(SEG)
+
+
+# --- publishing ------------------------------------------------------------
+
+@pytest.fixture
+def draft(site):
+    d = site.tmp / "draft"
+    d.mkdir()
+    (d / "task.toml").write_text(SEGMENT.replace('"0.1.0"', '"0.2.0"'))
+    (d / "items.tsv").write_text("stimulus_id\tmedia\nfilm-a\tfilms/a.mp4\nfilm-b\tfilms/b.webm\n")
+    return d
+
+
+def test_publish_freezes_the_spec_and_writes_the_form(site, draft):
+    task, out = publish(draft, site.labels, site.reg)
+    frozen = site.spec(SEG, "0.2.0")
+    assert load_task(frozen, site.reg).sha256 == task.sha256
+    assert (frozen / "task.toml").stat().st_mode & 0o222 == 0
+    form = json.loads(out.read_text())
+    assert [lv["name"] for lv in form["levels"]] == ["Events", "Steps"]
+    assert form["items"][0] == {"stimulus_id": "film-a", "media": "films/a.mp4", "kind": "video", "length_s": 100.4}
+    assert "held_out_for" not in form and "will test" not in out.read_text()
+
+
+def test_published_version_is_final(site, draft):
+    publish(draft, site.labels, site.reg)
+    publish(draft, site.labels, site.reg)           # the same files: fine
+    (draft / "items.tsv").write_text("stimulus_id\tmedia\nfilm-a\tfilms/a.mp4\n")
+    with pytest.raises(SpecError, match="already published"):
+        publish(draft, site.labels, site.reg)
+
+
+@pytest.mark.parametrize("media, says", [
+    ("", "no media file"), ("a.png", "no time to segment"), ("a.mov", "relative path"), ("../a.mp4", "relative path"),
+    ("/a.mp4", "relative path"), ("https://example.org/a.mp4", "relative path")])
+def test_publish_needs_playable_media_on_the_site(site, draft, media, says):
+    (draft / "items.tsv").write_text(f"stimulus_id\tmedia\nfilm-a\t{media}\n")
+    with pytest.raises(SpecError, match=says):
+        publish(draft, site.labels, site.reg)
+    assert not site.spec(SEG, "0.2.0").exists()
+
+
+def test_answers_to_a_published_task_ingest(site, draft):
+    assert main(["publish", str(draft), "--registry-dir", str(site.reg), "--labels-dir", str(site.labels)]) == 0
+    assert not site.ingest([seg(1, 0, 9) | {"spec_version": "0.2.0"}]).refused
 
 
 # --- rows ------------------------------------------------------------------
@@ -308,7 +355,7 @@ def test_editing_a_used_spec_is_refused(site):
 
 
 def test_one_bad_task_leaves_the_other_unwritten(site):
-    site.edit(SEG, "max_s = 45", "max_s = -1")
+    site.edit(SEG, "\nmax_s = 45", "\nmax_s = -1")
     with pytest.raises(IngestError):
         site.ingest([seg(1, 0, 9), rate(2)], [RAT, SEG])
     assert site.files() == []
@@ -343,7 +390,7 @@ def test_exit_status_says_what_happened(site, capsys):
     assert main(["ingest", str(site.export([seg(1, 9, 9)], **later)), *both, "--dry-run"]) == 1
     assert main(["ingest", str(site.export([], **later)), *both]) == 2
     assert "nothing written" in capsys.readouterr().err
-    site.edit(SEG, "max_s = 45", "max_s = -1")
+    site.edit(SEG, "\nmax_s = 45", "\nmax_s = -1")
     assert main(["check", str(site.spec(SEG)), *where]) == 2
 
 

@@ -14,7 +14,7 @@ import math
 import re
 import tomllib
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 SHAPES = ("rate", "segment")
@@ -35,8 +35,20 @@ _LEVEL_ID = re.compile(r"[A-Za-z0-9]+")
 #: Columns every ratings table has, so no question can be called one of them.
 RESERVED = ("task_id", "spec_version", "rater_id", "stimulus_set", "stimulus_id", "level", "entry_id",
             "recorded_at", "modified_at")
-_TASK_KEYS = {"task_id", "spec_version", "shape", "stimulus_set", "tier", "card", "items", "held_out_for"}
+_TASK_KEYS = {"task_id", "spec_version", "title", "shape", "stimulus_set", "tier", "card", "items", "held_out_for"}
 _RULE_KEYS = {"int": {"min", "max"}, "number": {"min", "max"}, "choice": {"choices"}, "text": {"max_length"}}
+
+
+#: File types a browser plays, by how the form shows them.
+MEDIA = {"video": (".mp4", ".webm"), "audio": (".mp3", ".wav"), "image": (".png", ".jpg", ".jpeg")}
+
+
+def media_kind(path: str) -> str | None:
+    """``video``, ``audio`` or ``image``; None if *path* is not a plain relative path to one."""
+    p = PurePosixPath(path)
+    if not path or p.is_absolute() or ".." in p.parts or re.search(r"[\\:?#]", path):
+        return None
+    return next((kind for kind, ends in MEDIA.items() if p.suffix.lower() in ends), None)
 
 
 class SpecError(ValueError):
@@ -91,6 +103,7 @@ class Level:
 
     id: str
     questions: dict[str, Question]
+    name: str = ""
     within: str | None = None
     max_s: float | None = None
 
@@ -99,6 +112,7 @@ class Level:
 class Task:
     task_id: str
     spec_version: str
+    title: str
     shape: str
     stimulus_set: str
     tier: str
@@ -107,6 +121,9 @@ class Task:
     levels: dict[str, Level]
     #: stimulus_id -> length in seconds (None for a ``rate`` task)
     items: dict[str, float | None] = field(repr=False)
+    #: stimulus_id -> media file on the collection site ("" where not given)
+    media: dict[str, str] = field(repr=False)
+    items_file: str = field(repr=False)
     sha256: str = field(repr=False)
 
 
@@ -178,29 +195,37 @@ def _levels(raw: dict[str, Any], shape: str, bad: list[str]) -> dict[str, Level]
         if not isinstance(lv, dict):
             bad.append(f"{at}: must be a table")
             continue
-        for key in sorted(set(lv) - {"questions", "within", "max_s"}):
+        for key in sorted(set(lv) - {"questions", "name", "within", "max_s"}):
             bad.append(f"{at}: unknown key {key!r}")
-        within, max_s = lv.get("within"), lv.get("max_s")
+        name, within, max_s = lv.get("name"), lv.get("within"), lv.get("max_s")
+        if not isinstance(name, str) or is_blank(name):
+            bad.append(f"{at}: needs a name, the word the rater sees")
         # Earlier levels only, so nesting cannot loop.
         if within is not None and within not in out:
             bad.append(f"{at}: within must name a level declared above it")
         if max_s is not None and not (is_number(max_s) and max_s > 0):
             bad.append(f"{at}: max_s must be a positive number of seconds")
-        out[lid] = Level(lid, _questions(lv.get("questions", {}), f"{at}.questions", shape, bad), within, max_s)
+        out[lid] = Level(lid, _questions(lv.get("questions", {}), f"{at}.questions", shape, bad), name, within, max_s)
     return out
 
 
-def _items(path: Path, registry: Path, shape: str, bad: list[str]) -> dict[str, float | None]:
+def _items(path: Path, registry: Path, shape: str,
+           bad: list[str]) -> tuple[dict[str, float | None], dict[str, str]]:
     if not path.is_file():
         bad.append(f"items: no file {path}")
-        return {}
+        return {}, {}
     if not registry.is_file():
         bad.append(f"stimulus_set: no registry table {registry}")
-        return {}
+        return {}, {}
     known = {r["stimulus_id"]: r for r in read_tsv(registry)}
     out: dict[str, float | None] = {}
+    media: dict[str, str] = {}
     for n, row in enumerate(read_tsv(path), 2):
         sid = row.get("stimulus_id") or ""
+        media[sid] = row.get("media") or ""
+        if media[sid] and media_kind(media[sid]) is None:
+            bad.append(f"{path.name} line {n}: media must be a relative path ending in "
+                       + ", ".join(e for ends in MEDIA.values() for e in ends))
         if sid not in known:
             bad.append(f"{path.name} line {n}: {sid!r} is not a stimulus_id in {registry.name}")
         elif sid in out:
@@ -217,7 +242,7 @@ def _items(path: Path, registry: Path, shape: str, bad: list[str]) -> dict[str, 
             out[sid] = None
     if not out and not bad:
         bad.append(f"{path.name}: no items")
-    return out
+    return out, media
 
 
 def load_task(task_dir: str | Path, registry_dir: str | Path) -> Task:
@@ -237,7 +262,8 @@ def load_task(task_dir: str | Path, registry_dir: str | Path) -> Task:
         raise SpecError(f"{toml}: shape must be one of {', '.join(SHAPES)}")
     for key in sorted(set(raw) - _TASK_KEYS - {"questions" if shape == "rate" else "levels"}):
         bad.append(f"unknown key {key!r}")
-    text = {k: raw.get(k) for k in ("task_id", "spec_version", "stimulus_set", "tier", "card", "items")}
+    text = {k: raw.get(k) for k in ("task_id", "spec_version", "title", "stimulus_set", "tier", "card",
+                                    "items")}
     for key, value in text.items():
         if not isinstance(value, str) or is_blank(value):
             bad.append(f"{key}: must be a non-blank string")
@@ -257,13 +283,13 @@ def load_task(task_dir: str | Path, registry_dir: str | Path) -> Task:
         bad.append("held_out_for: must be a list of strings")
         held = []
     levels = _levels(raw, shape, bad)
-    items: dict[str, float | None] = {}
+    items, media = {}, {}
     if text["items"] and text["stimulus_set"]:
-        items = _items(task_dir / text["items"], Path(registry_dir) / f"{text['stimulus_set']}.tsv", shape, bad)
+        items, media = _items(task_dir / text["items"], Path(registry_dir) / f"{text['stimulus_set']}.tsv", shape, bad)
     if bad:
         raise SpecError(f"{toml}:\n" + "\n".join(f"  - {b}" for b in bad))
     digest = hashlib.sha256()
     for path in (toml, task_dir / text["items"]):
         digest.update(hashlib.sha256(path.read_bytes()).digest())
-    return Task(text["task_id"], text["spec_version"], shape, text["stimulus_set"], text["tier"], text["card"],
-                tuple(held), levels, items, digest.hexdigest())
+    return Task(text["task_id"], text["spec_version"], text["title"], shape, text["stimulus_set"], text["tier"],
+                text["card"], tuple(held), levels, items, media, text["items"], digest.hexdigest())
