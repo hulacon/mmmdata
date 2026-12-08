@@ -72,6 +72,8 @@ What it places:
                                          Covers composed TB runs laid out the
                                          same way (workbench tb-timelines)
     stimuli_features/movies/             the same film timeline
+    an image set (shared1000/, ...)      one dashboard over every image
+                                         model, with the images
     another directory of feature tables  lists its models and asks for one
                                          (with --no-open or no terminal: a
                                          page listing the files)
@@ -996,9 +998,11 @@ def _provenance(sources, display, key, opts):
 
 def _resolve_features(target, roots, opts):
     csv = target.maps[0]
+    whole_set = len(target.maps) > 1            # image_set_target
     meta = json.loads(target.sidecar.read_text())
     out_dir = Path(opts.out_dir) if opts.out_dir else viz_dir_for(csv)
-    out = out_dir / (split_name(csv.name)[0] + "_desc-viewer.html")
+    out = out_dir / ((ALL_MODELS if whole_set else split_name(csv.name)[0])
+                     + "_desc-viewer.html")
     env = roots.stimfeat_env
     bindir = Path(env) / "bin" if env else None
     messages = []
@@ -1011,7 +1015,8 @@ def _resolve_features(target, roots, opts):
         return str(bindir / name) if bindir else name
 
     if target.extractor == "viz2psy":
-        cmd = [exe("viz2psy-viz"), "dashboard", str(csv), "-o", str(out)]
+        cmd = [exe("viz2psy-viz"), "dashboard", *map(str, target.maps),
+               "-o", str(out)]
         root = first.parent if first and first.parent.is_dir() else None
         if root is None and subdir in STORE_IMAGE_DIRS:
             cand = roots.bids / "stimuli" / Path(*STORE_IMAGE_DIRS[subdir])
@@ -1036,9 +1041,10 @@ def _resolve_features(target, roots, opts):
     if bindir is None:
         messages.append("paths.stimfeat_env is not set in config; running "
                         f"{cmd[0]} from PATH")
-    title = f"{target.extractor} {csv.name}"
-    return Plan("features", out, title,
-                {"csv": csv, "sidecar": target.sidecar}, [], cmd, messages)
+    title = f"{target.extractor} {ALL_MODELS if whole_set else csv.name}"
+    inputs = ({p.name: p for p in target.maps} if whole_set
+              else {"csv": csv, "sidecar": target.sidecar})
+    return Plan("features", out, title, inputs, [], cmd, messages)
 
 
 def _resolve_movies(target, roots, opts):
@@ -2901,6 +2907,7 @@ def prf_main(argv):
 STIMFEAT_TREE = "stimuli_features"
 TIMELINE = "timeline"               # the model label for psytwill's viewer
 TIMELINE_TABLES = {"movies": "psytwill"}   # set -> dir of movies_* tables
+ALL_MODELS = "allmodels"            # an image set's page over every model
 TB_SET = "tb"                       # composed TB runs (workbench tb-timelines)
 _STIMFEAT_NOT_SETS = ("figures", "psytwill", TB_SET)
 
@@ -3081,6 +3088,8 @@ def stimfeat_main(argv):
             if d == sets[name] and name in TIMELINE_TABLES:
                 print(f"-- the whole set in one viewer: mmmview stimfeat "
                       f"{name} {TIMELINE}")
+            if image_set_target(d) is not None:
+                print(f"-- every image model in one viewer: mmmview {d}")
             print(f"-- open one: mmmview stimfeat {name} MODEL")
             return 0
         if args.rest[0].lower() == TIMELINE and name in TIMELINE_TABLES:
@@ -3126,6 +3135,27 @@ def timeline_target(path):
         return None
     target = _movies_target(src, source=path)
     return target if target.maps else None
+
+
+def image_set_target(d):
+    """Every viz2psy table of an image set as one dashboard (a model menu,
+    and an image viewer with every model's panels), or None when *d* is not
+    an image set with at least two. Like timeline_target, `mmmview serve`
+    does not use it: the images are file:// links, which a served page
+    cannot load."""
+    d, tables = Path(d), []
+    for m, found in feature_models(d).items():
+        try:
+            meta = json.loads((d / f"{m}.meta.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if (meta.get("extractor") == "viz2psy"
+                and (meta.get("input") or {}).get("type") == "image_folder"):
+            tables += found
+    if len(tables) < 2:
+        return None
+    return Target("features", tables, {}, None, sidecar=find_sidecar(tables[0]),
+                  extractor="viz2psy", source=d)
 
 
 def ask_models(d):
@@ -3214,6 +3244,13 @@ def main(argv=None):
                 print("mmmview: the film timeline; for one model's tables: "
                       "mmmview stimfeat " + timeline.source.name)
                 return _render_and_open([resolve(timeline, roots, opts)],
+                                        opts, args.no_open)
+            images = image_set_target(args.path)
+            if images is not None:
+                print(f"mmmview: all {len(images.maps)} image models; for one "
+                      "model, or the text models: mmmview stimfeat "
+                      + Path(os.path.abspath(args.path)).name + " MODEL")
+                return _render_and_open([resolve(images, roots, opts)],
                                         opts, args.no_open)
             if not args.no_open and sys.stdin.isatty():
                 tables = ask_models(Path(args.path))
