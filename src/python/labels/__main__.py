@@ -1,4 +1,4 @@
-"""``python -m labels``: check a task spec, or ingest an export.
+"""``python -m labels``: check or publish a task spec, or ingest an export.
 
 Exit status: 0 when every row was accepted, 1 when the ingest ran but refused
 rows, 2 when nothing could be done (a bad spec, a bad export).
@@ -11,6 +11,7 @@ import os
 import sys
 
 from .ingest import IngestError, ingest, labels_paths
+from .publish import publish
 from .spec import SpecError, load_task
 
 
@@ -19,20 +20,27 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     c = sub.add_parser("check", help="validate a task spec against the stimulus registry")
     c.add_argument("task_dir")
+    b = sub.add_parser("publish", help="freeze a task spec and write the file its form is drawn from")
+    b.add_argument("task_dir")
     i = sub.add_parser("ingest", help="check an export and write its tasks' tables")
     i.add_argument("export")
     i.add_argument("--dry-run", action="store_true", help="report, write nothing")
     i.add_argument("--allow-removals", action="store_true",
                    help="accept that rows of the last export were deleted on purpose")
-    for p in (c, i):
+    for p in (c, b, i):
         p.add_argument("--registry-dir", help="default: stimuli/stimulus_registry under the BIDS root")
-    i.add_argument("--labels-dir", help="default: [paths] labels_dir")
+    for p in (b, i):
+        p.add_argument("--labels-dir", help="default: [paths] labels_dir")
     args = ap.parse_args(argv)
 
     try:
         if args.command == "check":
             t = load_task(args.task_dir, args.registry_dir or labels_paths()[1])
             print(f"{t.task_id} {t.spec_version}: valid ({t.shape}, {len(t.items)} items from {t.stimulus_set})")
+            return 0
+        if args.command == "publish":
+            t, out = publish(args.task_dir, args.labels_dir, args.registry_dir)
+            print(f"{t.task_id} {t.spec_version} is frozen. Upload its form to the collection site:\n{out}")
             return 0
         report = ingest(args.export, args.labels_dir, args.registry_dir, args.dry_run, args.allow_removals)
     except (SpecError, IngestError, OSError) as e:

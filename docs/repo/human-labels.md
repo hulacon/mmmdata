@@ -4,8 +4,9 @@ How a labeling task is written down, and how raters' answers become a table.
 The code is `src/python/labels`.
 
 1. **Write** a task spec and check it: `python -m labels check <task dir>`.
-2. **Freeze** it under `tasks/` in the labels directory.
-3. Raters answer on a form, and the answers are exported as one file.
+2. **Publish** it: `python -m labels publish <task dir>` freezes the spec and
+   writes the form file to upload to the collection site.
+3. Raters answer on the form, and the answers are exported as one file.
 4. **Ingest** the export: `python -m labels ingest <export> --dry-run`, then
    without `--dry-run`.
 5. **Read** the table: `labels.read_ratings("<task id>")`.
@@ -16,6 +17,7 @@ Run from `src/python`, or with the repo installed. The labels directory is
 ```
 <labels_dir>/
 ├── tasks/<task_id>/<spec_version>/    task.toml + items table, never edited
+├── forms/<task_id>.json               what the form is drawn from
 ├── exports/<time>.json                every export ingested, unchanged
 └── ratings/<task_id>/
     ├── ratings.tsv                    accepted answers, one row per answer
@@ -33,6 +35,7 @@ A directory with `task.toml` and an items table. There are two shapes.
 ```toml
 task_id      = "example-rating"
 spec_version = "0.1.0"
+title        = "Rating pictures"
 shape        = "rate"
 stimulus_set = "shared1000"
 tier         = "deid"
@@ -62,6 +65,7 @@ levels. Every segment has a `start` and an `end` in seconds; they are built in.
 ```toml
 task_id      = "example-segmentation"
 spec_version = "0.1.0"
+title        = "Marking events in films"
 shape        = "segment"
 stimulus_set = "movies"
 tier         = "deid"
@@ -70,6 +74,7 @@ items        = "items.tsv"
 held_out_for = ["the model these labels will test"]
 
 [levels.B]
+name  = "Events"
 max_s = 45
 
 [levels.B.questions.label]
@@ -78,6 +83,7 @@ prompt     = "A few words naming the event"
 max_length = 120
 
 [levels.C]
+name   = "Steps"
 within = "B"
 max_s  = 15
 
@@ -88,10 +94,11 @@ prompt = "What happens?"
 
 | Key | Meaning |
 |---|---|
+| `title`, a level's `name` | what raters see in place of the IDs |
 | `stimulus_set` | one table of the stimulus registry. IDs are unique only within a set |
 | `tier` | `deid` only: nothing here restricts who can read the answers |
 | `card` | the page that tells raters why and how |
-| `items` | a TSV in the same directory with a `stimulus_id` column |
+| `items` | a TSV in the same directory with a `stimulus_id` column, and a `media` column: the file's path in the collection site's document library (needed to publish) |
 | `held_out_for` | models these labels will test, so nobody tunes on them first |
 | `type` | `int`, `number` (both take `min`, `max`), `choice` (`choices`), `text` (`max_length`) |
 | `required` | default true |
