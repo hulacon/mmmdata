@@ -2426,6 +2426,49 @@ class TestFeatureDirectories:
         assert "no model matches 'nope'" in got.err
         assert [p.out.name for p in built] == ["clip_desc-viewer.html"]
 
+    @pytest.fixture
+    def image_set(self, tree):
+        d = tree / "pictures"
+        for m, ex, kind in (("clip", "viz2psy", "image_folder"),
+                            ("yolo", "viz2psy", "image_folder"),
+                            ("motion", "viz2psy", "video"),
+                            ("caption_emotion", "word2psy", "image_folder")):
+            touch(d / f"{m}.csv", "a\n1\n")
+            touch(d / f"{m}.meta.json", json.dumps(
+                {"extractor": ex, "input": {"type": kind, "paths": []}}))
+        return d
+
+    def test_image_set_opens_every_image_model_in_one_page(
+            self, roots, image_set, built, monkeypatch):
+        assert self.open_dir(roots, monkeypatch, image_set) == 0
+        (plan,) = built
+        assert plan.out == image_set / "viz" / "allmodels_desc-viewer.html"
+        assert [Path(a).name for a in plan.command if a.endswith(".csv")] == [
+            "clip.csv", "yolo.csv"]
+        assert sorted(plan.inputs) == ["clip.csv", "yolo.csv"]
+        assert not (image_set / "viz" / "browse.html").exists()
+
+    def test_image_set_page_goes_stale_with_any_table(self, roots, image_set):
+        import os
+        plan = mmmview.resolve(mmmview.image_set_target(image_set), roots,
+                               Opts())
+        touch(plan.out, "page")
+        now = plan.out.stat().st_mtime
+        for name in ("clip.csv", "yolo.csv"):
+            os.utime(image_set / name, (now - 9, now - 9))
+        assert mmmview.is_current(plan)
+        os.utime(image_set / "yolo.csv", (now + 9, now + 9))
+        assert not mmmview.is_current(plan)
+
+    def test_one_image_model_is_not_a_set(self, tree):
+        assert mmmview.image_set_target(tree / "films" / "film-a") is None
+
+    def test_listing_points_at_the_whole_set(self, roots, image_set, capsys,
+                                             monkeypatch):
+        monkeypatch.setattr(mmmview, "load_roots", lambda *_: roots)
+        assert mmmview.main(["stimfeat", "pictures"]) == 0
+        assert f"mmmview {image_set}" in capsys.readouterr().out
+
     def test_tables_mmmview_cannot_draw_are_not_offered(self, roots, tree,
                                                         built, capsys,
                                                         monkeypatch):
