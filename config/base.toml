@@ -71,6 +71,11 @@ nsd_dir = "/gpfs/projects/hulacon/shared/nsd"
 # stimuli/ the registry the campaign reads, derivatives/ the *2psy outputs.
 teaching_dir = "/gpfs/projects/hulacon/shared/teaching/brainfeatures"
 
+# Human ratings and segmentations of the stimuli (src/python/labels): frozen
+# task specs, the exports they were collected in, and one checked table per
+# task. Raters appear only as IDs. Outside the BIDS root; must exist.
+labels_dir = "/gpfs/projects/hulacon/shared/human-labels"
+
 # MATLAB toolboxes for the pRF fit (analyzePRF + its knkutils dependency),
 # pinned clones outside the BIDS tree; commits are recorded in every fit
 # sidecar. fit_prf_analyzeprf.sbatch exports them for prf_analyzeprf_fit.m.
