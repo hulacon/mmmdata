@@ -27,6 +27,12 @@ count as cuts, and a cut the detector missed joins two shots into one. Misses
 are more common in some films than others, so check `editing_n_rejected` before
 comparing two films' pace.
 
+To add back cuts the detector turned down but a later check confirmed, pass
+`--added-cuts <csv>` with columns `stimulus_id` and `time`, one row per
+rejected candidate at its time in the cuts table, and `--version` for the new
+version. Anything else in the file is an error. `films.csv` then counts the
+added cuts in `editing_n_added`.
+
 ## Ratings by a Claude model
 
 The code is `src/python/modelrate`. It needs the `anthropic` package and an API
@@ -39,11 +45,14 @@ other Claude tools onto the same bill.
    `fetch` once the batch ends. Read the answers against the film.
 3. If the prompt needs changing, give the spec a new version and pilot again.
 4. **Estimate** the rest from what the pilot cost: `python -m modelrate estimate <spec dir>`.
-5. **Submit** under an agreed cap, then `fetch`.
+5. **Submit** under an agreed cap, then `fetch`. `submit` needs at least 20
+   answered calls in the same spec version, so a new version (even a larger
+   set with the same prompt) gets its own pilot first.
 6. **Build** the table: `python -m modelrate build <spec dir>`.
 
 Run from `src/python`, or with the repo installed. `pilot` and `submit` are the
-only commands that cost money.
+only commands that cost money. `--root` and `--registry` default to the
+dataset config; in an environment that can't load it, pass both.
 
 ### The cap
 

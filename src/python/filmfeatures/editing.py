@@ -1,6 +1,6 @@
 """Shots and editing pace, calculated from a table of detected cuts.
 
-    python -m filmfeatures.editing [--dry-run]
+    python -m filmfeatures.editing [--added-cuts <csv>] [--version X.Y.Z] [--dry-run]
 
 Three tables per set. ``shots`` has one row per shot. ``frames`` has one row per
 0.5 s, on the grid the extractors' film tables use: a row describes the window
@@ -11,6 +11,12 @@ A missed cut joins two shots, so shot lengths read long and the cut rate reads
 low. Misses are not spread evenly over films, so ``films`` also counts the
 candidates the detector turned down: where there are many, look before comparing
 that film's pace with another's. Dissolves and fades are not cuts here.
+
+``--added-cuts`` takes a table (``stimulus_id``, ``time``) of candidates the
+detector turned down that a later check found to be cuts, such as those a
+``modelrate`` set answered ``cut``. Each must be one of the turned-down
+candidates, at its time in the cuts table. They count as cuts, and ``films``
+says how many were added.
 """
 
 from __future__ import annotations
@@ -43,7 +49,9 @@ LABELS = {
         "editing_n_cuts": "Cuts in the film",
         "editing_cut_rate": "Cuts per minute over the whole film",
         "editing_median_shot_duration": "Median shot length, seconds",
-        "editing_n_rejected": "Candidate cuts turned down: motion and flicker, but also any real cut that was missed",
+        "editing_n_rejected": "Candidate cuts turned down and not added back: motion and flicker, but also any real "
+                              "cut that was missed",
+        "editing_n_added": "Candidates the detector turned down that were added back as cuts (`--added-cuts`)",
     },
 }
 
@@ -79,15 +87,21 @@ def _count(cuts: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
     return np.searchsorted(cuts, hi, side="left") - np.searchsorted(cuts, lo, side="left")
 
 
-def build(cuts: pd.DataFrame, films: pd.DataFrame, corpus: str) -> dict[str, pd.DataFrame]:
-    """All three tables for every film in the registry table *films*."""
+def build(cuts: pd.DataFrame, films: pd.DataFrame, corpus: str,
+          added: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+    """All three tables for every film in the registry table *films*.
+
+    *added* (``stimulus_id``, ``time``) turns some rejected candidates into cuts.
+    """
     here = cuts[cuts.corpus == corpus]
     # A film with no candidate at all was never searched, which is not "no cuts".
     missing = sorted(set(films.stimulus_id) - set(here.id))
     if missing:
         raise ValueError(f"no rows in the cuts table for: {', '.join(missing)}")
-    rejected = here[~here.classifier_accept].groupby("id").size()
-    here = here[here.classifier_accept]
+    is_added = _match_added(here, added)
+    rejected = here[~here.classifier_accept & ~is_added].groupby("id").size()
+    n_added = here[is_added].groupby("id").size()
+    here = here[here.classifier_accept | is_added]
     out: dict[str, list[pd.DataFrame]] = {"shots": [], "frames": []}
     for film in films.itertuples():
         for key, df in zip(out, film_tables(here.time[here.id == film.stimulus_id].to_numpy(), film.file_s)):
@@ -100,8 +114,24 @@ def build(cuts: pd.DataFrame, films: pd.DataFrame, corpus: str) -> dict[str, pd.
         "stimulus_id": films.stimulus_id, "editing_n_cuts": n_cuts, "editing_cut_rate": 60 * n_cuts / films.file_s,
         "editing_median_shot_duration": films.stimulus_id.map(shots.median()),
         "editing_n_rejected": films.stimulus_id.map(rejected).fillna(0).astype(int),
+        "editing_n_added": films.stimulus_id.map(n_added).fillna(0).astype(int),
     })
     return tables
+
+
+def _match_added(here: pd.DataFrame, added: pd.DataFrame | None) -> np.ndarray:
+    """Which rows of *here* the table *added* names; every row of *added* must name one rejected candidate."""
+    hit = np.zeros(len(here), bool)
+    if added is None or not len(added):
+        return hit
+    if added.duplicated(["stimulus_id", "time"]).any():
+        raise ValueError("an added cut is listed twice")
+    for row in added.itertuples():
+        at = np.flatnonzero((here.id == row.stimulus_id).to_numpy() & np.isclose(here.time, row.time, rtol=0, atol=1e-6))
+        if len(at) != 1 or here.classifier_accept.iloc[at[0]]:
+            raise ValueError(f"added cut {row.stimulus_id} at {row.time} s is not one rejected candidate in the cuts table")
+        hit[at[0]] = True
+    return hit
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(prog="python -m filmfeatures.editing", description=__doc__.split("\n\n")[0])
     ap.add_argument("--corpus", default="mmmdata", help="the cuts table's name for the registry's films")
+    ap.add_argument("--added-cuts", help="CSV (stimulus_id, time) of rejected candidates to count as cuts")
+    ap.add_argument("--version", default=VERSION, help=f"version to write (default {VERSION}, which exists once built)")
     ap.add_argument("--validation", choices=VALIDATION, default="none", help="how far the cuts were checked")
     ap.add_argument("--validation-note", default="", help="what was checked, against what, with what result")
     ap.add_argument("--dry-run", action="store_true", help="report, write nothing")
@@ -116,15 +148,18 @@ def main(argv: list[str] | None = None) -> int:
     paths = load_config()["paths"]
     source = Path(paths["film_cuts_table"])
     registry = Path(paths["bids_project_dir"]) / "stimuli" / "stimulus_registry" / "movies.tsv"
-    tables = build(pd.read_parquet(source), pd.read_csv(registry, sep="\t"), args.corpus)
+    added = pd.read_csv(args.added_cuts) if args.added_cuts else None
+    tables = build(pd.read_parquet(source), pd.read_csv(registry, sep="\t"), args.corpus, added)
     for name, df in tables.items():
         print(f"{name}: {len(df)} rows, {df.stimulus_id.nunique()} films")
     if args.dry_run:
         return 0
-    print(write_set(paths["film_features_dir"], NAME, VERSION, tables, {
+    inputs = [source, registry] + ([Path(args.added_cuts).resolve()] if args.added_cuts else [])
+    print(write_set(paths["film_features_dir"], NAME, args.version, tables, {
         "kind": "calculated", "labels": LABELS,
-        "parameters": {"grid_s": GRID_S, "rate_window_s": RATE_WINDOW_S, "cuts": "classifier_accept"},
-        "inputs": {str(p): sha256_file(p) for p in (source, registry)},
+        "parameters": {"grid_s": GRID_S, "rate_window_s": RATE_WINDOW_S,
+                       "cuts": "classifier_accept" + (" + added_cuts" if args.added_cuts else "")},
+        "inputs": {str(p): sha256_file(p) for p in inputs},
     }, args.validation, args.validation_note))
     return 0
 
