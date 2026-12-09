@@ -43,6 +43,7 @@ mmmview = "mmmview:cli"
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.0"]
+modelrate = ["anthropic>=1.13"]
 test = ["pytest", "pytest-cov", "tomli_w", "mcp>=2.0"]
 
 [tool.setuptools.dynamic]

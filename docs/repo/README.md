@@ -10,6 +10,7 @@ the two tools for working with it, `mmmget` and `mmmview`.
 | [conversion.md](conversion.md) | Scanner, behavioral and physio data to BIDS |
 | [stimulus-features.md](stimulus-features.md) | Running the stimulus feature extraction |
 | [human-labels.md](human-labels.md) | Writing a labeling task and ingesting raters' answers |
+| [model-ratings.md](model-ratings.md) | Film features made here: shots and editing pace, and ratings by a Claude model |
 | [qc-guidance.md](qc-guidance.md) | What each image-quality metric measures, how runs get flagged, how to review one |
 | [qc-library.md](qc-library.md) | Querying quality metrics and motion from Python |
 | [MRIQC_README](../../scripts/MRIQC_README.md), [FMRIPREP_README](../../scripts/FMRIPREP_README.md) | Running MRIQC and fMRIPrep |
