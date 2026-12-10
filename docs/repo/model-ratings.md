@@ -14,9 +14,35 @@ one directory per set and version:
 
 Tables key on the registry's `stimulus_id`, with times in seconds. Every
 `.meta.json` gives the inputs or prompt, the code version, and how far the set
-has been checked against people: `none`, `partial` (something it rests on was
+has been checked against people: `provisional` (not yet compared with human labels, and
+the comparison is planned), `none`, `partial` (something it rests on was
 checked), `existing human data` or `new raters`, with a note saying what was
 checked.
+
+## Releasing a set
+
+A staged set reaches `derivatives/stimuli_features/movies/` only through
+`python -m filmfeatures.release <set> <version>`, which follows Contract B's
+rules for sets from producers outside the *2psy suite. Because it writes under
+the BIDS root, run it as a job:
+
+```
+sbatch scripts/filmfeatures_release.sbatch <set> <version> --dry-run   # check, print the plan
+sbatch scripts/filmfeatures_release.sbatch <set> <version> [--record TEXT]
+```
+
+- **Time-grid tables** are split per film (`<film>/<stem>.csv` with its sidecar).
+- **Other tables** go at set level as `<stem>_<table>.csv`, with `<stem>.meta.json`.
+- **A tool's own files** are copied unchanged into `_native/<tool>/`.
+- **`<set>.meta.json`** is written last. It lists every file and the
+  validation label.
+
+The tree holds one version of a set. A new version replaces the old one's
+files; the same version again is refused, and so is any file another producer
+wrote. Each producer module declares what the release needs in its `CONTRACT`
+(stem, labels, windows, nulls); the release refuses a column without a
+prefix, a description, a window (time tables) or a null rule for its empty
+cells.
 
 ## Shots and editing pace
 
@@ -32,6 +58,18 @@ To add back cuts the detector turned down but a later check confirmed, pass
 rejected candidate at its time in the cuts table, and `--version` for the new
 version. Anything else in the file is an error. `films.csv` then counts the
 added cuts in `editing_n_added`.
+
+## Causal links between events
+
+`python -m filmfeatures.causal --run <dir> --tag <method_model> --prompt-file <txt>`
+stages narRaters' causal-link ratings (Chen lab; non-commercial research
+licence) as the set `causal-links`. `--run` is the rating driver's directory
+(layout in the module docstring). `links_<level>` has one row per event pair
+any run linked, with the number of runs and the mean rating; `events_<level>`
+has each event's degree and weighted degree, averaged over runs and z-scored
+within the film. A self-pair is dropped, and a pair rated twice in one run is
+counted once; the sidecar counts both. narRaters' input and output workbooks
+are staged under `_native/narraters/`.
 
 ## Ratings by a Claude model
 
