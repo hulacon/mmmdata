@@ -39,7 +39,9 @@ sbatch scripts/filmfeatures_release.sbatch <set> <version> [--record TEXT]
 
 The tree holds one version of a set. A new version replaces the old one's
 files; the same version again is refused, and so is any file another producer
-wrote. Each producer module declares what the release needs in its `CONTRACT`
+wrote. `--withdraw` takes a released version out again (the files its
+set sidecar lists, then the sidecar, and any `GeneratedBy` entry no other set
+needs); the staged copy stays. Each producer module declares what the release needs in its `CONTRACT`
 (stem, labels, windows, nulls); the release refuses a column without a
 prefix, a description, a window (time tables) or a null rule for its empty
 cells.
