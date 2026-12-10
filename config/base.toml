@@ -76,9 +76,11 @@ teaching_dir = "/gpfs/projects/hulacon/shared/teaching/brainfeatures"
 # task. Raters appear only as IDs. Outside the BIDS root; must exist.
 labels_dir = "/gpfs/projects/hulacon/shared/human-labels"
 
-# Film features that don't come from a *2psy extractor (src/python/filmfeatures,
-# src/python/modelrate): <set>/<version>/ with a CSV and its .meta.json. Kept
-# apart from derivatives/stimuli_features, which holds extractor output only.
+# Staging for film features that don't come from a *2psy extractor
+# (src/python/filmfeatures, src/python/modelrate): <set>/<version>/ with a CSV
+# and its .meta.json, plus prompts, raw responses, cost ledgers and pilots.
+# A released set is copied into derivatives/stimuli_features/ under Contract B
+# (any producer meeting it may write there); earlier versions stay here.
 # Outside the BIDS root; must exist.
 film_features_dir = "/gpfs/projects/hulacon/shared/film-features"
 
