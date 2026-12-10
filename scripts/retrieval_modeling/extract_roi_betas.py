@@ -165,7 +165,7 @@ HCP_ROIS = {
     "LO": ["LO1", "LO2", "LO3"],
     "FFC": ["FFC"], "PH": ["PH"], "VVC": ["VVC"], "PIT": ["PIT"],
     "VTC_hcp": ["FFC", "PH", "VVC", "PIT", "VMV1", "VMV2", "VMV3"],
-    "PGi": ["PGi"], "PFm": ["PFm"],
+    "PGi": ["PGi"], "PGs": ["PGs"], "PFm": ["PFm"],
     "A1": ["A1"],
 }
 # Hippocampal long-axis boundary: the uncal apex, conventionally MNI y = -21
