@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-glmsingle_tb_fsaverage6.py — the `enc` arm of glmsingle_tb.py, refitted on
-fsaverage6 cortical vertices.
+glmsingle_tb_fsaverage6.py — one arm of glmsingle_tb.py (``--arm``, default
+``enc``), refitted on fsaverage6 cortical vertices.
 
 Same runs, events, condition mapping, design matrices, TR, stimdur and
-GLMsingle options as ``scripts/glmsingle_tb.py --arm enc``: those are imported
+GLMsingle options as ``scripts/glmsingle_tb.py --arm <arm>``: those are imported
 from that module, not copied, so the two fits cannot drift apart. Only the
 data change:
 
@@ -18,7 +18,7 @@ GLMsingle takes the result as 2-D (vertices x time) data. Row i of every
 output array is the vertex named by row i of ``vertex_index.tsv``.
 
 Outputs go to ``<derivatives>/functional_space/glmsingle_tb_fsaverage6/
-sub-##/enc/``, laid out like ``glmsingle_tb/sub-##/enc/``. The volume tree's
+sub-##/<arm>/``, laid out like ``glmsingle_tb/sub-##/<arm>/``. The volume tree's
 directories carry no space entity, so a surface fit beside the volume fit
 would be told apart only by array shape; a separate tree keeps the two
 unambiguous.
@@ -31,6 +31,12 @@ trial-for-trial with the volume betas.
 Usage:
     python glmsingle_tb_fsaverage6.py --subject sub-## --dry-run
     python glmsingle_tb_fsaverage6.py --subject sub-##
+    python glmsingle_tb_fsaverage6.py --subject sub-## --arm ret-image
+
+The volume arm must exist first: its ``run_metadata.json`` must record no
+external confounds (the volume driver's default), and its stimdur must equal
+``glmsingle_tb.STIMDUR_DEFAULT``. Either difference is an error, not a refit
+with other settings.
 """
 
 import argparse
@@ -47,7 +53,9 @@ _SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_SCRIPTS))
 import glmsingle_tb as base  # noqa: E402  (the volume driver; design source)
 
-ARM = "enc"
+DEFAULT_ARM = "enc"
+#: Arms that can be refitted: every glmsingle_tb arm except the retired `pooled`.
+ARMS = sorted(a for a in base.ARM_SPECS if a != "pooled")
 SPACE = "fsaverage6"
 HEMIS = ("L", "R")
 N_VERTICES_HEMI = 40962
@@ -136,12 +144,17 @@ def load_run(fmriprep_dir, subject, session, task, run, mask):
 
 # ── agreement with the volume fit ────────────────────────────────────────────
 
-def check_against_volume(vol_dir, run_list, condition_key, trial_info):
+def check_against_volume(vol_dir, run_labels, condition_key, trial_info):
     """The surface fit must reproduce the volume fit's design exactly."""
     meta = json.loads((vol_dir / "run_metadata.json").read_text())
-    ours = [f"{s}/{r}[enc]" for s, _, r in run_list]
+    ours = list(run_labels)
     if meta["run_labels"] != ours:
         sys.exit("ERROR: run list differs from the volume fit's run_metadata.json")
+    if float(meta.get("stimdur", base.STIMDUR_DEFAULT)) != float(base.STIMDUR_DEFAULT):
+        sys.exit(f"ERROR: volume fit used stimdur={meta['stimdur']}, this script fits "
+                 f"{base.STIMDUR_DEFAULT}; refit the volume arm or extend this script")
+    if meta.get("spike_counts") or str(meta.get("confound_strategy", "none")).startswith("spike"):
+        sys.exit("ERROR: the volume fit used spike regressors; this script fits none")
 
     vk = pd.read_csv(vol_dir / "condition_key.csv", dtype={"condition_id": str, "mmmId": str})
     ok = condition_key[["col_index", "condition_id", "n_presentations"]].reset_index(drop=True)
@@ -166,9 +179,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--subject", required=True, help="e.g. sub-##")
+    p.add_argument("--arm", default=DEFAULT_ARM, choices=ARMS,
+                   help=f"glmsingle_tb arm to refit (default {DEFAULT_ARM})")
     p.add_argument("--dry-run", action="store_true",
                    help="Resolve inputs, build and check the design, fit nothing")
     args = p.parse_args()
+    ARM = args.arm
 
     assert_same_params()
     cfg = base.load_config()
@@ -183,7 +199,7 @@ def main():
     session_runs = base.discover_sessions(bids_root, fmriprep_dir, args.subject, ARM)
     run_list = [(s, t, r) for s, typed in session_runs for t, r, _ in typed]
     session_indices = [i + 1 for i, (s, typed) in enumerate(session_runs) for _ in typed]
-    run_labels = [f"{s}/{r}[enc]" for s, _, r in run_list]
+    run_labels = [f"{s}/{r}[{g}]" for s, typed in session_runs for _, r, g in typed]
 
     missing = [str(gii_path(fmriprep_dir, args.subject, s, t, r, h))
                for s, t, r in run_list for h in HEMIS
@@ -197,7 +213,7 @@ def main():
               for s, t, r in run_list]
     designs, trial_info = base.build_design_matrices(all_events, cond_map, n_vols,
                                                      run_labels, ARM)
-    check_against_volume(vol_dir, run_list, condition_key, trial_info)
+    check_against_volume(vol_dir, run_labels, condition_key, trial_info)
 
     mask = cortex_mask(fmriprep_dir)
     vidx = vertex_index(mask)
@@ -206,8 +222,8 @@ def main():
 
     sha = git_sha(_SCRIPTS.parent)
     sidecar = {
-        "Description": "GLMsingle single-trial betas, TB encoding, fsaverage6 cortex. "
-                       "Same design as the glmsingle_tb enc arm; only the data differ.",
+        "Description": f"GLMsingle single-trial betas, TB arm {ARM}, fsaverage6 cortex. "
+                       f"Same design as the glmsingle_tb {ARM} arm; only the data differ.",
         "subject": args.subject, "arm": ARM, "space": SPACE,
         "data": "fMRIPrep hemi-L then hemi-R space-fsaverage6 bold.func.gii, "
                 "rows restricted to fsaverage6 ?h.cortex.label (medial wall dropped)",
@@ -229,7 +245,7 @@ def main():
         },
         "tr": base.TR, "stimdur": base.STIMDUR_DEFAULT,
         "onset_to_volume": "round(onset / TR), as in glmsingle_tb.build_design_matrices",
-        "confounds": "none (GLMdenoise handles denoising), as in the volume enc fit",
+        "confounds": f"none (GLMdenoise handles denoising), as in the volume {ARM} fit",
         "glmsingle_params": {**GLMSINGLE_PARAMS,
                              "sessionindicator": session_indices,
                              "xvalscheme": "GLMsingle default (one fold per run)"},
