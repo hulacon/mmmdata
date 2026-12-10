@@ -16,6 +16,7 @@
 # Usage (arguments go straight to filmfeatures.release):
 #   sbatch filmfeatures_release.sbatch <set> <version> [--record TEXT] [--metric M --value V ...]
 #   sbatch filmfeatures_release.sbatch <set> <version> --dry-run    # check and print the plan only
+#   sbatch filmfeatures_release.sbatch <set> <version> --withdraw   # take a released set out (staging kept)
 #   REPO_ROOT=<worktree> to run unmerged code.
 set -u
 export REPO_ROOT="${REPO_ROOT:-/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata}"

@@ -2,6 +2,7 @@
 
     python -m filmfeatures.release <set> <version> [--record TEXT] [--metric M] [--value V]
                                    [--baseline B] [--ceiling C] [--dest DIR] [--dry-run]
+    python -m filmfeatures.release <set> <version> --withdraw [--dest DIR] [--dry-run]
 
 This implements Contract B 4.1, "Sets from producers outside the *2psy suite". The release reads the staged
 set ``[paths] film_features_dir/<set>/<version>/`` (``write_set``'s output) and its producer's ``CONTRACT``
@@ -29,7 +30,9 @@ A producer's ``CONTRACT`` holds the following keys:
 - ``generated_by``: the ``GeneratedBy`` entries.
 
 The tree holds one version of a set. Releasing a new version replaces the files the old set sidecar lists.
-Releasing the same version again is refused. The command writes under the BIDS root, so run it as a SLURM
+Releasing the same version again is refused. ``--withdraw`` takes the named version out of the tree: it
+deletes the files its set sidecar lists, then the sidecar, and drops the ``GeneratedBy`` entries no other
+released set still needs. The staged copy stays. The command writes under the BIDS root, so run it as a SLURM
 job (``scripts/filmfeatures_release.sbatch``). ``--dry-run`` checks everything, prints the plan and writes
 nothing.
 """
@@ -326,6 +329,51 @@ def release(name: str, version: str, staged_root: Path, dest: Path, validation: 
     return set_side
 
 
+def withdraw(name: str, version: str, dest: Path, dry_run: bool = False) -> list[str]:
+    """Take a released set out of the tree. Returns the files removed (relative to ``dest``)."""
+    side_path = dest / f"{name}.meta.json"
+    if not side_path.exists():
+        raise FileNotFoundError(f"{name} is not released in {dest}")
+    side = json.loads(side_path.read_text())
+    if side.get("set", {}).get("name") != name:
+        raise ValueError(f"{side_path} is not this set's sidecar")
+    if side["set"]["version"] != version:
+        raise ValueError(f"{dest} holds {name} {side['set']['version']}, not {version}")
+    files = sorted(side["output"])
+    for rel in files:
+        p = (dest / rel).resolve()
+        if dest.resolve() not in p.parents:
+            raise ValueError(f"{rel} is outside {dest}")
+    mine = {g["Name"] for g in importlib.import_module(PRODUCERS[name]).CONTRACT.get("generated_by", [])}
+    still = set()
+    for other in dest.glob("*.meta.json"):
+        o = json.loads(other.read_text())
+        oname = o.get("set", {}).get("name") if isinstance(o.get("set"), dict) else None
+        if oname and oname != name and oname in PRODUCERS:
+            still |= {g["Name"] for g in importlib.import_module(PRODUCERS[oname]).CONTRACT.get("generated_by", [])}
+    drop = sorted(mine - still)
+    if dry_run:
+        present = sum((dest / r).exists() for r in files)
+        print(f"withdraw {name} {version} from {dest}: {present} of {len(files)} listed files present, "
+              f"then {name}.meta.json; GeneratedBy drops {drop or 'nothing'}")
+        return files
+    for rel in files:
+        (dest / rel).unlink(missing_ok=True)
+    natives = sorted({(dest / r).parent for r in files if r.startswith("_native/")}, key=lambda p: -len(p.parts))
+    for d in natives:  # empty directories left under _native/, deepest first, never _native itself
+        while d != dest / "_native" and d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
+            d = d.parent
+    if drop:
+        dd = dest.parent / "dataset_description.json"
+        desc = json.loads(dd.read_text())
+        desc["GeneratedBy"] = [g for g in desc.get("GeneratedBy", []) if g.get("Name") not in drop]
+        _write_json(dd, desc)
+    side_path.unlink()
+    print(f"withdrew {name} {version}: {len(files)} files + {name}.meta.json; GeneratedBy dropped {drop or 'nothing'}")
+    return files
+
+
 def _write_json(path: Path, obj: dict) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(json.dumps(obj, indent=1) + "\n")
@@ -342,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--baseline", type=float)
     ap.add_argument("--ceiling", type=float)
     ap.add_argument("--dest", type=Path, help="default: [paths] output_dir/stimuli_features/movies")
+    ap.add_argument("--withdraw", action="store_true", help="take this released version out of the tree")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     from core.config import load_config
@@ -349,6 +398,10 @@ def main(argv: list[str] | None = None) -> int:
     dest = args.dest or Path(paths["output_dir"]) / "stimuli_features" / "movies"
     os.umask(0o002)
     t0 = time.time()
+    if args.withdraw:
+        withdraw(args.set, args.version, dest, args.dry_run)
+        print(f"{time.time() - t0:.1f} s")
+        return 0
     release(args.set, args.version, Path(paths["film_features_dir"]), dest,
             {k: getattr(args, k) for k in ("metric", "value", "baseline", "ceiling", "record")}, args.dry_run)
     print(f"{time.time() - t0:.1f} s")

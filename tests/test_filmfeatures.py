@@ -203,3 +203,29 @@ def test_release_carries_native_files_and_the_rating_model(tmp_path):
     assert side["validation"]["label"] == "provisional"
     gb = {g["Name"]: g for g in json.loads((dest.parent / "dataset_description.json").read_text())["GeneratedBy"]}
     assert gb["narRaters"]["Version"] == "9.9"
+
+
+def test_withdraw_removes_the_set_and_only_its_own_credits(tmp_path):
+    stage, dest = _tree(tmp_path)
+    _stage_editing(stage, "0.0.1")
+    release.release("film-editing", "0.0.1", stage, dest, {})
+    runs = [{("film-a", "segc"): _pairs([(1, 3, 6)]), ("film-b", "segc"): _pairs([(1, 2, 5)])}]
+    book = tmp_path / "w.xlsx"
+    book.write_bytes(b"x")
+    t = causal.tables(_key(), runs)
+    meta = {"labels": {k: causal.LABELS[k.split("_")[0]] for k in t}, "model": {"checkpoint": "m"},
+            "native_outputs": [{"path": "_native/narraters/", "format": "xlsx", "tool": "narRaters",
+                                "tool_version": "1", "licence": "L"}]}
+    write_set(stage, "causal-links", "0.1.0", t, meta, "provisional", native={"narraters/rep1/w.xlsx": book})
+    release.release("causal-links", "0.1.0", stage, dest, {})
+    with pytest.raises(ValueError, match="not 0.2.0"):
+        release.withdraw("causal-links", "0.2.0", dest)
+    release.withdraw("causal-links", "0.1.0", dest, dry_run=True)
+    assert (dest / "causal-links.meta.json").exists()
+    release.withdraw("causal-links", "0.1.0", dest)
+    assert not list(dest.glob("causal*")) and not any((dest / "_native").iterdir())
+    names = [g["Name"] for g in json.loads((dest.parent / "dataset_description.json").read_text())["GeneratedBy"]]
+    assert names == ["viz2psy", "mmmdata filmfeatures"]  # film-editing still needs the filmfeatures entry
+    assert (dest / "film-a" / "editing.csv").exists() and (stage / "causal-links" / "0.1.0").is_dir()
+    with pytest.raises(FileNotFoundError):
+        release.withdraw("causal-links", "0.1.0", dest)
