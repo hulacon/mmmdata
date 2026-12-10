@@ -15,8 +15,10 @@ from typing import Any
 import pandas as pd
 
 #: How far a set has been checked against people. Every set says one of these.
-#: ``partial``: something it rests on was checked, the set itself was not.
-VALIDATION = ("none", "partial", "existing human data", "new raters")
+#: ``provisional``: not yet compared with human labels, and the comparison is planned.
+#: ``none``: released without a comparison. ``partial``: something it rests on was
+#: checked, the set itself was not.
+VALIDATION = ("provisional", "none", "partial", "existing human data", "new raters")
 
 
 def sha256_file(path: str | Path) -> str:
@@ -41,11 +43,16 @@ def code_version() -> str:
 
 
 def write_set(root: str | Path, name: str, version: str, tables: dict[str, pd.DataFrame],
-              meta: dict[str, Any], validation: str, validation_note: str = "") -> Path:
-    """Write ``<root>/<name>/<version>/``. A version that exists is never rewritten."""
+              meta: dict[str, Any], validation: str, validation_note: str = "",
+              native: dict[str, str | Path] | None = None) -> Path:
+    """Write ``<root>/<name>/<version>/``. A version that exists is never rewritten.
+
+    ``native`` maps a path under ``_native/`` (``<tool>/...``, laid out as the tool writes it) to a file
+    to copy there unchanged: a tool's own output for that tool's users, not a feature table.
+    """
     if validation not in VALIDATION:
         raise ValueError(f"validation must be one of {', '.join(VALIDATION)}")
-    if validation != "none" and not validation_note.strip():
+    if validation not in ("none", "provisional") and not validation_note.strip():
         raise ValueError("say what was checked, against what, in the validation note")
     root = Path(root)
     if not root.is_dir():
@@ -61,6 +68,14 @@ def write_set(root: str | Path, name: str, version: str, tables: dict[str, pd.Da
             path = tmp / f"{table}.csv"
             df.to_csv(path, index=False, float_format="%.6g")
             files[path.name] = {"rows": len(df), "sha256": sha256_file(path)}
+        for rel, src in (native or {}).items():
+            rel = Path(rel)
+            if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 2:
+                raise ValueError(f"native path {rel} must be <tool>/... under _native/")
+            dst = tmp / "_native" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            files[f"_native/{rel.as_posix()}"] = {"sha256": sha256_file(dst)}
         record = {"set": name, "version": version, "validation": validation,
                   "validation_note": validation_note,
                   "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),

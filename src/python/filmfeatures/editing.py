@@ -55,6 +55,30 @@ LABELS = {
     },
 }
 
+#: What ``filmfeatures.release`` needs to publish this set under Contract B (its docstring says what each key
+#: means). ``shot_idx`` gets the set's prefix there: every feature column carries one.
+CONTRACT = {
+    "stem": "editing",
+    "rename": {"shot_idx": "editing_shot_idx"},
+    "labels": {
+        "default": {"interpretability": "nameable", "derivation": "formula-on-model",
+                    "derived_from": "psytwill space-timescale cut classifier (cuts/cut_model.json)"},
+        "columns": {
+            "editing_shot_idx": {"derivation": "bookkeeping", "derived_from": None,
+                                 "Description": "Index of the shot on screen at `time`, from 0"},
+            "editing_n_rejected": {"derivation": "bookkeeping", "derived_from": None},
+            "editing_n_added": {"derivation": "bookkeeping", "derived_from": None},
+        },
+    },
+    "windows": {"editing_cuts": "grid", "editing_shot_idx": "event", "editing_shot_duration": "event",
+                "editing_time_since_cut": "event", "editing_cut_rate": (RATE_WINDOW_S, "centred")},
+    "nulls": {},
+    "time": f"window start: a row describes [time, time + {GRID_S:g}) s",
+    "generated_by": [{"Name": "mmmdata filmfeatures", "CodeURL": "https://github.com/hulacon/mmmdata",
+                      "Description": "Film feature sets calculated or rated outside the *2psy suite "
+                                     "(src/python/filmfeatures), released with filmfeatures.release"}],
+}
+
 
 def film_tables(cuts: np.ndarray, length: float) -> tuple[pd.DataFrame, pd.DataFrame]:
     """``(shots, frames)`` for one film *length* seconds long, cut at *cuts* seconds."""
