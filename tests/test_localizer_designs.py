@@ -18,6 +18,8 @@ import pytest
 
 from neuroimaging import io as nio
 from neuroimaging.constants import (
+    DEFAULT_VARIANT,
+    DERIVATIVES_DIRS,
     LOCALIZER_DESIGNS,
     LOCALIZER_SESSIONS,
     TASK_STREAM_MAP,
@@ -102,7 +104,7 @@ def test_check_single_design_raises_across_designs():
 # ---------------------------------------------------------------------------
 
 def _touch_confounds(root: Path, sub: str, ses: str, task: str, run: str | None):
-    func = root / "derivatives" / "fmriprep" / f"sub-{sub}" / f"ses-{ses}" / "func"
+    func = root / DERIVATIVES_DIRS[DEFAULT_VARIANT] / f"sub-{sub}" / f"ses-{ses}" / "func"
     func.mkdir(parents=True, exist_ok=True)
     run_part = f"_run-{run}" if run else ""
     (func / f"sub-{sub}_ses-{ses}_task-{task}{run_part}_desc-confounds_timeseries.tsv").touch()

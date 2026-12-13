@@ -21,12 +21,26 @@ DEFAULT_BIDS_ROOT = Path("/gpfs/projects/hulacon/shared/mmmdata")
 # fMRIPrep variant configuration
 # ---------------------------------------------------------------------------
 
-FMRIPREP_VARIANTS: tuple[str, ...] = ("fmriprep", "fmriprep_nordic")
-# NORDIC arm punted from the re-preprocessing campaign (D14, 2026-08-21);
-# the raw 25.2.5 arm is the campaign's only product and the default. Until
-# the campaign's coverage gate passes, derivatives/fmriprep may be PARTIAL —
-# check coverage before subject-level analyses.
-DEFAULT_VARIANT: str = "fmriprep"
+FMRIPREP_VARIANTS: tuple[str, ...] = ("fmriprep", "fmriprep_v1", "fmriprep_nordic")
+# ``fmriprep_v1`` is the previous preprocessing, kept under its own name while
+# ``fmriprep`` is rebuilt. DEFAULT_VARIANT names the tree analyses read: it is
+# the one switch for moving every reader between the two, so code that reads
+# preprocessed BOLD should take its tree from here, never spell ``fmriprep``.
+# While it is ``fmriprep_v1``, ``derivatives/fmriprep`` may be PARTIAL.
+DEFAULT_VARIANT: str = "fmriprep_v1"
+
+
+def recorded_variant(variant: str) -> str:
+    """The tree a variant written into an older fit's metadata names today.
+
+    Fits record ``config.variant``. One recorded as ``fmriprep`` before
+    ``fmriprep_v1`` existed was built from what is now ``fmriprep_v1``, so
+    while that is the default, a reader re-opening such a fit's inputs is sent
+    there rather than to the rebuilt tree. Any other value passes through.
+    """
+    if variant == "fmriprep" and DEFAULT_VARIANT == "fmriprep_v1":
+        return "fmriprep_v1"
+    return variant
 DEFAULT_SPACE: str = "MNI152NLin2009cAsym_res-2"
 # fMRIPrep's own label (``--output-spaces func``) for the run's native BOLD
 # grid. Those files carry NO ``space-`` entity on disk
@@ -37,6 +51,7 @@ NATIVE_SPACE: str = "func"
 # Derivatives directories (relative to bids_root)
 DERIVATIVES_DIRS: dict[str, str] = {
     "fmriprep": "derivatives/fmriprep",
+    "fmriprep_v1": "derivatives/fmriprep_v1",
     "fmriprep_nordic": "derivatives/fmriprep_nordic",
     "nordic": "derivatives/nordic",
     "mriqc": "derivatives/mriqc",

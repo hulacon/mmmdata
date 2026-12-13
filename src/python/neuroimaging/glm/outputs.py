@@ -94,6 +94,11 @@ def _bare(label: str, prefix: str) -> str:
 
 ENGINE_LABELS = {"ols": "OLS", "ar1": "AR1"}
 
+#: Inputs that add nothing to ``desc``: the current and previous standard
+#: preprocessing. Fits of the two land in different output trees rather than
+#: under different labels, so a reference map keeps one name.
+UNLABELLED_VARIANTS = ("fmriprep", "fmriprep_v1")
+
 
 def glm_desc(regime: str, noise_model: str, smoothing_fwhm: Optional[float] = None,
              variant: str = "fmriprep") -> str:
@@ -107,7 +112,7 @@ def glm_desc(regime: str, noise_model: str, smoothing_fwhm: Optional[float] = No
     label = regime + ENGINE_LABELS.get(noise_model, noise_model.upper())
     if smoothing_fwhm:
         label += "Fwhm" + f"{smoothing_fwhm:g}".replace(".", "p")
-    if variant != "fmriprep":
+    if variant not in UNLABELLED_VARIANTS:
         label += "".join(w.capitalize() for w in variant.split("_") if w != "fmriprep")
     if not label.isalnum():
         raise ValueError(f"desc label must be alphanumeric, got {label!r}")

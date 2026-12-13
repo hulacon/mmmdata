@@ -23,7 +23,7 @@ from neuroimaging.confounds import (  # noqa: E402
     polynomial_drift,
     regime_design,
 )
-from neuroimaging.constants import DEFAULT_SPACE, MOTION_6  # noqa: E402
+from neuroimaging.constants import DEFAULT_SPACE, DEFAULT_VARIANT, DERIVATIVES_DIRS, MOTION_6  # noqa: E402
 from neuroimaging.glm.reference import reference_config  # noqa: E402
 from neuroimaging.io import FmriprepRun  # noqa: E402
 
@@ -63,7 +63,7 @@ def tree(tmp_path):
     """A BIDS root with one fMRIPrep run on a 6x6x6 grid, and the two atlases."""
     rng = np.random.default_rng(7)
     bids = tmp_path / "bids"
-    fp = bids / "derivatives" / "fmriprep"
+    fp = bids / DERIVATIVES_DIRS[DEFAULT_VARIANT]  # the tree the driver reads by default
     func = fp / "sub-01" / "ses-01" / "func"
     func.mkdir(parents=True)
     (fp / "dataset_description.json").write_text(json.dumps(
@@ -120,7 +120,7 @@ def tree(tmp_path):
         atlases / f"{stem}.tsv", sep="\t", index=False)
 
     run = FmriprepRun(
-        subject="01", session="01", task="rest", run="01", variant="fmriprep", space=DEFAULT_SPACE,
+        subject="01", session="01", task="rest", run="01", variant=DEFAULT_VARIANT, space=DEFAULT_SPACE,
         bold=bold_path, mask=mask_path, confounds=conf_path,
         confounds_json=func / f"{prefix}_desc-confounds_timeseries.json",
     )
