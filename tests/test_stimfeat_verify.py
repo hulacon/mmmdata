@@ -200,3 +200,21 @@ def test_aggregate_skips_models_the_battery_does_not_admit(campaign, tmp_path, m
     assert [p.name for p, _ in skipped] == ["vgg19.csv"]
     assert "not admitted" in skipped[0][1]
     assert campaign.not_admitted("viz2psy", "clip") is None
+
+
+def test_aggregate_skips_a_backbone_cache(campaign, tmp_path, monkeypatch):
+    """vitl14 is the cache its probe heads read: a frames rebuild must not sweep its columns in."""
+    from types import SimpleNamespace
+
+    src = SimpleNamespace(set_="movies", source="frames", package="viz2psy")
+    unit = SimpleNamespace(out_dir=tmp_path)
+    for model in ("aesthetics", "vitl14"):
+        (tmp_path / f"{model}.csv").write_text(f"stimulus_id,time,{model}_000\nm,0.0,1\n")
+        (tmp_path / f"{model}.meta.json").write_text("{}")
+    monkeypatch.setattr(campaign, "_filtered", lambda args: [(src, unit, "aesthetics"), (src, unit, "vitl14")])
+    monkeypatch.setattr(campaign, "stem_for", lambda s, u, m: tmp_path / f"{m}.csv")
+    monkeypatch.setattr(campaign, "family_tables", lambda s, u, m: {"main": tmp_path / f"{m}.csv"})
+    groups, skipped = campaign.aggregate_groups(None)
+    assert groups == {("movies", "frames", "main"): [tmp_path / "aesthetics.csv"]}
+    assert [p.name for p, _ in skipped] == ["vitl14.csv"]
+    assert "backbone" in skipped[0][1]
