@@ -1566,6 +1566,17 @@ def not_admitted(package: str, model: str) -> str | None:
     return NOT_ADMITTED.get(package, {}).get(model)
 
 
+def is_backbone(model: str) -> bool:
+    """A psytwill backbone (``BACKBONES``, e.g. vitl14) is an extraction cache its
+    probe heads read, not a feature table: it never enters a group table, as
+    psytwill's own fit-corpus aggregate skips it. Sweeping the 768-column cache
+    into a frames group would put columns in the battery's surface that no
+    member owns."""
+    from psytwill.battery import BACKBONES
+
+    return model in BACKBONES
+
+
 def aggregate_groups(args) -> tuple[dict[tuple[str, str, str], list[Path]],
                                     list[tuple[Path, str]]]:
     """(set, source, table) -> input CSVs, plus the tables that were skipped."""
@@ -1573,6 +1584,10 @@ def aggregate_groups(args) -> tuple[dict[tuple[str, str, str], list[Path]],
     skipped: list[tuple[Path, str]] = []
     for src, unit, model in _filtered(args):
         if not is_done(src, unit, model):
+            continue
+        if is_backbone(model):
+            skipped.append((stem_for(src, unit, model), "a psytwill backbone: an extraction cache for its heads, "
+                                                         "not a feature table"))
             continue
         reason = not_admitted(src.package, model)
         if reason:
