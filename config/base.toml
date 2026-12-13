@@ -24,6 +24,11 @@ code_root = "/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata"
 # dataset on public release. Moved here from code/containers 2026-08-20.
 singularity_dir = "/gpfs/projects/hulacon/shared/containers"
 
+# FreeSurfer's own Apptainer image (the site module's wrappers front it). Read
+# by scripts that need FreeSurfer tools the module's bin/ does not wrap, such
+# as mri_synthstrip in yado_t1w.sbatch.
+freesurfer_sif = "/gpfs/packages/freesurfer/8.2.0/freesurfer-8.2.0.sif"
+
 # Python virtual environment directory
 venv_dir = "/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata/.venv"
 
