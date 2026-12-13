@@ -53,6 +53,7 @@ from equivalence import derivatives_dir, parse_noise, stand_in  # noqa: E402
 from braintwill import RunBlockGLM  # noqa: E402
 
 import mmmget  # noqa: E402
+from neuroimaging.constants import recorded_variant  # noqa: E402
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -93,7 +94,7 @@ def main(argv=None) -> int:
         # include_excluded: the stand-in's recorded run list decides, so a run QC has
         # excluded since must still be found, not reported missing
         found = {(r.session, r.run): r for r in mmmget.runs(subject=subject, task=model.task,
-                                                            variant=meta["config"]["variant"],
+                                                            variant=recorded_variant(meta["config"]["variant"]),
                                                             space=args.space, bids_root=config_bids_root(),
                                                             include_excluded=True)}
         missing = [w for w in wanted if w not in found]

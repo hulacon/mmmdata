@@ -25,6 +25,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..constants import DEFAULT_VARIANT
 from .config import GlmConfig
 
 SPEC_PATH = Path(__file__).with_name("reference_spec.json")
@@ -99,6 +100,10 @@ def reference_config(regime: str = "reference", *, calibrated: bool = False, **o
         raise KeyError(f"Unknown confound regime {regime!r}; the reference spec has {sorted(regimes)}")
     entry = regimes[regime]
     fields = dict(spec["config"])
+    # The spec's ``variant`` means "the standard preprocessing", which is
+    # whichever tree DEFAULT_VARIANT names (the spec itself is hash-frozen).
+    if fields.get("variant") == "fmriprep":
+        fields["variant"] = DEFAULT_VARIANT
     fields["confounds"] = tuple(entry["confounds"])
     fields["acompcor_n"] = int(entry["acompcor_n"])
     fields.update(_drift_fields(regime, entry))

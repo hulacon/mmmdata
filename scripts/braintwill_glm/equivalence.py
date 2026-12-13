@@ -39,6 +39,7 @@ from adapter import adapt, config_bids_root  # noqa: E402
 from braintwill import NoiseModel, RunBlockGLM  # noqa: E402
 
 import mmmget  # noqa: E402
+from neuroimaging.constants import recorded_variant  # noqa: E402
 
 STATS = ("effect", "variance", "t", "z")
 
@@ -129,7 +130,7 @@ def main(argv=None) -> int:
     # include_excluded: the stand-in's recorded run list decides, so a run QC has
     # excluded since must still be found, not reported missing
     found = {(r.session, r.run): r for r in mmmget.runs(subject=subject, task=model.task,
-                                                        variant=meta["config"]["variant"],
+                                                        variant=recorded_variant(meta["config"]["variant"]),
                                                         space=args.space, bids_root=config_bids_root(),
                                                         include_excluded=True)}
     missing = [w for w in wanted if w not in found]

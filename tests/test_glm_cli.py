@@ -15,7 +15,7 @@ import pytest
 
 nib = pytest.importorskip("nibabel")
 
-from neuroimaging.constants import ACOMPCOR_6, MOTION_6  # noqa: E402
+from neuroimaging.constants import ACOMPCOR_6, DEFAULT_VARIANT, DERIVATIVES_DIRS, MOTION_6  # noqa: E402
 from tests.mmmget_fixtures import _decision, _entry, index_tree  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -23,6 +23,8 @@ sys.path.insert(0, str(SCRIPTS))
 import glm_contrast_maps  # noqa: E402
 
 SPACE = "MNI152NLin2009cAsym_res-2"
+#: The fMRIPrep tree the CLIs read by default, so the fixture follows the one switch.
+FMRIPREP = DERIVATIVES_DIRS[DEFAULT_VARIANT]
 TR = 1.5
 N_SCANS = 200
 SHAPE = (5, 5, 5)
@@ -45,7 +47,7 @@ def _seed_run(root: Path, sub: str, ses: str, run: str, seed: int, events=True, 
     (raw / f"{prefix}_bold.json").write_text(json.dumps({"RepetitionTime": TR, "TaskName": "motor"}))
     if events:
         _events().to_csv(raw / f"{prefix}_events.tsv", sep="\t", index=False)
-    fp = root / "derivatives" / "fmriprep" / f"sub-{sub}" / f"ses-{ses}" / "func"
+    fp = root / FMRIPREP / f"sub-{sub}" / f"ses-{ses}" / "func"
     fp.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
     data = rng.normal(loc=100.0, scale=1.0, size=SHAPE + (N_SCANS,)).astype(np.float32)
@@ -148,7 +150,7 @@ N_VERT = {"L": 30, "R": 24}
 def _seed_surface(root: Path, sub: str, ses: str, runs=("01", "02")):
     """fsnative BOLD GIfTIs beside the volume runs, plus the subject's midthickness mesh."""
     rng = np.random.default_rng(7)
-    anat = root / "derivatives" / "fmriprep" / f"sub-{sub}" / "anat"
+    anat = root / FMRIPREP / f"sub-{sub}" / "anat"
     anat.mkdir(parents=True, exist_ok=True)
     for hemi, n in N_VERT.items():
         coords = nib.gifti.GiftiDataArray(rng.normal(size=(n, 3)).astype(np.float32), intent="NIFTI_INTENT_POINTSET")
@@ -159,7 +161,7 @@ def _seed_surface(root: Path, sub: str, ses: str, runs=("01", "02")):
     block = np.zeros(N_SCANS)
     for start in (0.0, 120.0, 240.0):
         block[int(start / TR) : int((start + 20) / TR)] = 1.0
-    fp = root / "derivatives" / "fmriprep" / f"sub-{sub}" / f"ses-{ses}" / "func"
+    fp = root / FMRIPREP / f"sub-{sub}" / f"ses-{ses}" / "func"
     for run in runs:
         for hemi, n in N_VERT.items():
             data = rng.normal(loc=100.0, scale=1.0, size=(n, N_SCANS)).astype(np.float32)
@@ -194,7 +196,7 @@ def test_fsnative_fit_writes_hemisphere_gifti_maps(tree):
 
 
 def test_fsnative_without_a_mesh_is_a_named_error(tree):
-    fp = tree / "derivatives" / "fmriprep" / "sub-aa" / "ses-30" / "func"
+    fp = tree / FMRIPREP / "sub-aa" / "ses-30" / "func"
     for run in ("01", "02"):
         for hemi in N_VERT:
             (fp / f"sub-aa_ses-30_task-motor_run-{run}_hemi-{hemi}_space-fsnative_bold.func.gii").write_text("")

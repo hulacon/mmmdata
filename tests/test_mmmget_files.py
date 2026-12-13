@@ -11,6 +11,8 @@ from mmmget import ABSENT
 from tests.mmmget_fixtures import FMRIPREP, HIPPO, MNI, make_env
 
 STEM = "sub-01_ses-01_task-memory_run-01"
+#: The short name mmmget resolves to FMRIPREP (the default tree), as "fmriprep" once did.
+FP_NAME = FMRIPREP.removeprefix("derivatives/")
 
 
 @pytest.fixture
@@ -44,7 +46,7 @@ def _with_extra_entities(bids: Path) -> None:
 
 class TestQuery:
     def test_long_and_short_entity_names_and_prefixed_labels_agree(self, bids):
-        a = mmmget.files(dataset="fmriprep", subject="sub-01", session="01", task="memory",
+        a = mmmget.files(dataset=FP_NAME, subject="sub-01", session="01", task="memory",
                          run=1, description="preproc", extension="nii.gz")
         b = mmmget.files(dataset=FMRIPREP, sub="01", ses="ses-01", task="memory",
                          run="run-01", desc="preproc", ext=".nii.gz")
@@ -53,7 +55,7 @@ class TestQuery:
             f"{STEM}_space-{MNI[0]}_res-{MNI[1]}_desc-preproc_bold.nii.gz"]
 
     def test_paths_are_absolute_under_the_root_and_never_walked(self, bids):
-        df = mmmget.files(dataset="fmriprep", sub="01", task="memory", run=2, desc="preproc",
+        df = mmmget.files(dataset=FP_NAME, sub="01", task="memory", run=2, desc="preproc",
                           space=ABSENT)
         (p,) = df["path"]
         assert p == bids / FMRIPREP / f"sub-01/ses-01/func/sub-01_ses-01_task-memory_run-02_desc-preproc_bold.nii.gz"
@@ -61,23 +63,23 @@ class TestQuery:
         assert df["dataset"].tolist() == [FMRIPREP]
 
     def test_space_with_res_sets_both(self, bids):
-        df = mmmget.files(dataset="fmriprep", sub="01", task="memory", run=1, suffix="mask",
+        df = mmmget.files(dataset=FP_NAME, sub="01", task="memory", run=1, suffix="mask",
                           space=f"{MNI[0]}_res-{MNI[1]}")
         assert _names(df) == [f"{STEM}_space-{MNI[0]}_res-{MNI[1]}_desc-brain_mask.nii.gz"]
         assert df["res"].tolist() == [MNI[1]]
         with pytest.raises(ValueError, match="already names the resolution"):
-            mmmget.files(dataset="fmriprep", space=f"{MNI[0]}_res-2", res="2")
+            mmmget.files(dataset=FP_NAME, space=f"{MNI[0]}_res-2", res="2")
 
     def test_absent_matches_names_without_the_entity(self, bids):
-        df = mmmget.files(dataset="fmriprep", sub="01", task="memory", run=1, suffix="boldref")
+        df = mmmget.files(dataset=FP_NAME, sub="01", task="memory", run=1, suffix="boldref")
         assert len(df) == 2
-        (only,) = mmmget.files(dataset="fmriprep", sub="01", task="memory", run=1,
+        (only,) = mmmget.files(dataset=FP_NAME, sub="01", task="memory", run=1,
                                suffix="boldref", space=ABSENT)["path"]
         assert only.name == f"{STEM}_desc-coreg_boldref.nii.gz"
         assert repr(ABSENT) == "mmmget.ABSENT"
 
     def test_a_list_is_any_of_its_labels(self, bids):
-        df = mmmget.files(dataset="fmriprep", sub="01", task="memory", run=[1, 3],
+        df = mmmget.files(dataset=FP_NAME, sub="01", task="memory", run=[1, 3],
                           desc="preproc", space=ABSENT)
         assert df["run"].tolist() == [1, 3]
 
@@ -89,7 +91,7 @@ class TestQuery:
         assert set(both["dataset"]) == {HIPPO} and len(both) == 2
 
     def test_columns_are_the_entities_the_matches_carry(self, bids):
-        df = mmmget.files(dataset="fmriprep", sub="01", task="memory", run=1,
+        df = mmmget.files(dataset=FP_NAME, sub="01", task="memory", run=1,
                           suffix="timeseries")
         assert list(df.columns) == ["dataset", "path", "sub", "ses", "datatype", "task", "run",
                                     "desc", "suffix", "ext"]
@@ -98,35 +100,35 @@ class TestQuery:
 
 class TestErrors:
     def test_unknown_dataset_names_the_ones_there_are(self, bids):
-        with pytest.raises(LookupError, match=r"'fmriprp' is not in the catalog.*'raw', 'fmriprep'"):
+        with pytest.raises(LookupError, match=rf"'fmriprp' is not in the catalog.*'raw', '{FP_NAME}'"):
             mmmget.files(dataset="fmriprp")
 
     def test_a_typo_label_is_an_error_naming_the_real_ones(self, bids):
         with pytest.raises(LookupError, match=r"task='memroy' does not occur.*\['memory', 'rest'\]"):
-            mmmget.files(dataset="fmriprep", task="memroy")
+            mmmget.files(dataset=FP_NAME, task="memroy")
 
     def test_a_typo_in_a_list_is_an_error_even_beside_a_real_label(self, bids):
         with pytest.raises(LookupError, match="run=33 does not occur"):
-            mmmget.files(dataset="fmriprep", run=[1, 33])
+            mmmget.files(dataset=FP_NAME, run=[1, 33])
         _with_extra_entities(bids)
         with pytest.raises(LookupError, match="arm='rec' does not occur"):
             mmmget.files(dataset="glm", arm=["enc", "rec"])
 
     def test_real_labels_that_never_meet_are_an_empty_answer(self, bids):
-        df = mmmget.files(dataset="fmriprep", task="rest", run=2)
+        df = mmmget.files(dataset=FP_NAME, task="rest", run=2)
         assert df.empty and list(df.columns[:2]) == ["dataset", "path"]
 
     def test_a_non_entity_column_is_refused(self, bids):
         with pytest.raises(ValueError, match="not an entity"):
-            mmmget.files(dataset="fmriprep", path="x")
+            mmmget.files(dataset=FP_NAME, path="x")
 
     def test_one_entity_twice_is_refused(self, bids):
         with pytest.raises(ValueError, match="given twice"):
-            mmmget.files(dataset="fmriprep", sub="01", subject="01")
+            mmmget.files(dataset=FP_NAME, sub="01", subject="01")
 
     def test_an_unknown_entity_without_extra_entities_is_an_error(self, bids):
         with pytest.raises(LookupError, match="no extra_entities"):
-            mmmget.files(dataset="fmriprep", arm="enc")
+            mmmget.files(dataset=FP_NAME, arm="enc")
 
 
 class TestExtraEntities:
@@ -136,7 +138,7 @@ class TestExtraEntities:
         assert df["arm"].tolist() == ["enc", "ret"]
         (p,) = mmmget.files(dataset="glm", arm="ret")["path"]
         assert "_arm-ret_" in p.name
-        assert "arm" not in mmmget.files(dataset="fmriprep", sub="01", run=1,
+        assert "arm" not in mmmget.files(dataset=FP_NAME, sub="01", run=1,
                                          suffix="mask").columns
 
     def test_extra_entity_typos_and_unknown_names_are_errors(self, bids):
@@ -187,9 +189,9 @@ class TestFile:
     def test_none_and_several_are_errors_naming_the_difference(self, bids):
         (r,) = mmmget.runs(subject="01", task="memory", run=1)
         with pytest.raises(LookupError, match="no file matches sub-01 ses-01 task-memory run-01"):
-            mmmget.file(r, "fmriprep", suffix="mask", space=ABSENT)
+            mmmget.file(r, FP_NAME, suffix="mask", space=ABSENT)
         with pytest.raises(LookupError, match=r"2 files match .*differ in \['space', 'res'\]"):
-            mmmget.file(r, "fmriprep", desc="preproc", suffix="bold")
+            mmmget.file(r, FP_NAME, desc="preproc", suffix="bold")
         with pytest.raises(TypeError, match="one run handle"):
             mmmget.file([r], "raw")
 
@@ -197,7 +199,7 @@ class TestFile:
 class TestProvenanceAndSidecar:
     def test_a_query_is_recorded_standard_with_the_sweep(self, bids):
         mmmget.reset_provenance()
-        df = mmmget.files(dataset="fmriprep", sub="01", task="memory", suffix="mask")
+        df = mmmget.files(dataset=FP_NAME, sub="01", task="memory", suffix="mask")
         (rec,) = mmmget.provenance_records()
         assert rec["getter"] == "files" and rec["standard"] is True
         assert rec["dataset"] == [FMRIPREP] and rec["n_files"] == len(df) == 3

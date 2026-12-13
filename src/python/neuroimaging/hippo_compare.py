@@ -64,6 +64,7 @@ import numpy as np
 import pandas as pd
 
 from . import alignment_candidates as ac
+from .constants import DEFAULT_VARIANT
 from . import data_quality_voxelmaps as dqv
 
 SCHEMA_VERSION = "1.0"
@@ -119,7 +120,7 @@ ARMS = (
     Arm("U2obl", "hippunfold", "hippunfold_v2_oblcor", "oblcor"),
     Arm("Hspc", "hsf", "hsf", "SPC"),
     Arm("Hobl", "hsf", "hsf_oblcor", "oblcor"),
-    Arm("FS", "fs", "fmriprep", None),
+    Arm("FS", "fs", DEFAULT_VARIANT, None),
 )
 #: Tree whose ``space-T1w_desc-preproc_T2w`` checks each T2w registration.
 T2W_CHECK_TREE = {"SPC": "hippunfold_v2", "oblcor": "hippunfold_v2_oblcor"}
@@ -326,7 +327,7 @@ def _save(arr: np.ndarray, affine: np.ndarray, path: Path) -> Path:
 
 
 def build_subject(out_root: Path, bids_root: Path, deriv: Path, subject: str, provenance: dict,
-                  fmriprep_variant: str = "fmriprep", arms: Sequence[Arm] = ARMS, n_jobs: int = 1,
+                  fmriprep_variant: str = DEFAULT_VARIANT, arms: Sequence[Arm] = ARMS, n_jobs: int = 1,
                   log: Callable[[str], None] = print) -> dict[str, Path]:
     """Resample every arm into fMRIPrep T1w (fine + BOLD grids) and write one subject's tables and maps."""
     paths = subject_paths(out_root, subject)

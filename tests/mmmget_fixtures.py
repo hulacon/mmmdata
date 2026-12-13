@@ -5,7 +5,7 @@ and a single-run task called ``rest``. Layout under ``tmp_path``::
 
     bids/                          the configured BIDS root
       inventory/catalog.duckdb     the catalog (files + datasets tables)
-      derivatives/fmriprep/...     one real confounds TSV (sub-01 run-01)
+      <default fMRIPrep tree>/...  one real confounds TSV (sub-01 run-01)
       derivatives/atlases/...      a tiny Schaefer-shaped atlas
       derivatives/duckbrain/qc/decisions/   current QC decisions
       derivatives/preprocessing_qc/         a legacy-location, old-schema one
@@ -34,7 +34,10 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-FMRIPREP = "derivatives/fmriprep"
+from neuroimaging.constants import DEFAULT_VARIANT, DERIVATIVES_DIRS
+
+#: The tree readers take by default, so the fixture follows the one switch.
+FMRIPREP = DERIVATIVES_DIRS[DEFAULT_VARIANT]
 HIPPO = "derivatives/hipposeg"
 MNI = ("MNI152NLin2009cAsym", "2")
 CONFOUND_COLS = ["trans_x", "trans_y", "trans_z", "rot_x", "rot_y", "rot_z",

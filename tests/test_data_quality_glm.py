@@ -16,7 +16,7 @@ pytest.importorskip("nilearn")
 from neuroimaging import data_quality as dq  # noqa: E402
 from neuroimaging import data_quality_glm as dqg  # noqa: E402
 from neuroimaging.confounds import confirmed_regimes, get_regime  # noqa: E402
-from neuroimaging.constants import DEFAULT_SPACE, MOTION_6  # noqa: E402
+from neuroimaging.constants import DEFAULT_SPACE, DEFAULT_VARIANT, MOTION_6  # noqa: E402
 from neuroimaging.glm.design import build_design_matrix  # noqa: E402
 from neuroimaging.glm.estimators import NilearnEstimator  # noqa: E402
 from neuroimaging.glm.models import load_model  # noqa: E402
@@ -56,7 +56,7 @@ def motor_tree(tree):
     out = nib.Nifti1Image(vol, img.affine, img.header)
     out.to_filename(str(bold_path))
     run = FmriprepRun(
-        subject="01", session="01", task="motor", run="01", variant="fmriprep", space=DEFAULT_SPACE,
+        subject="01", session="01", task="motor", run="01", variant=DEFAULT_VARIANT, space=DEFAULT_SPACE,
         bold=bold_path, mask=fp_func / f"{prefix}_space-MNI152NLin2009cAsym_res-2_desc-brain_mask.nii.gz",
         confounds=conf_path, events=raw / f"{prefix}_events.tsv",
     )
@@ -79,7 +79,7 @@ def test_generic_model_takes_every_non_baseline_type_sorted():
 def test_eligibility_needs_events_and_skips_the_excluded_tasks(tmp_path):
     ev = tmp_path / "e.tsv"
     mk = lambda task, events: FmriprepRun(subject="01", session="01", task=task, run=None,  # noqa: E731
-                                          variant="fmriprep", space=DEFAULT_SPACE, events=events)
+                                          variant=DEFAULT_VARIANT, space=DEFAULT_SPACE, events=events)
     assert dqg.eligible(mk("TBmath", ev)) and dqg.eligible(mk("floc", ev))
     assert not dqg.eligible(mk("NATresting", None))
     assert not dqg.eligible(mk("auditory", ev)) and not dqg.eligible(mk("fixation", ev))
@@ -297,5 +297,5 @@ def test_motion_row_carries_t18_for_task_runs_only(motor_tree):
     row = tier1.motion_task_row(run, motor_tree["conf"], TR)
     assert row["motion_task_r_motion"] in MOTION_6 and row["motion_task_r_condition"] in MOTOR
     assert 0 <= row["motion_task_r_max"] <= 1
-    rest = FmriprepRun(subject="01", session="01", task="rest", run="01", variant="fmriprep", space=DEFAULT_SPACE)
+    rest = FmriprepRun(subject="01", session="01", task="rest", run="01", variant=DEFAULT_VARIANT, space=DEFAULT_SPACE)
     assert tier1.motion_task_row(rest, motor_tree["conf"], TR)["motion_task_r_max"] is None

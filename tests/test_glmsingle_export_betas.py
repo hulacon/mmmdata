@@ -13,7 +13,7 @@ import pytest
 nib = pytest.importorskip("nibabel")
 from nibabel import cifti2  # noqa: E402
 
-from tests.mmmget_fixtures import make_env  # noqa: E402
+from tests.mmmget_fixtures import FMRIPREP, make_env  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -135,7 +135,7 @@ def fit(tmp_path, monkeypatch):
     np.save(arm / "glmsingle_outputs" / ex.FIT_FILE, {"betasmd": vol, "meanvol": vol[..., 0]},
             allow_pickle=True)
     affine = np.diag([2.0, 2.0, 2.0, 1.0])
-    ref = (bids / "derivatives" / "fmriprep" / "sub-01" / "ses-01" / "func"
+    ref = (bids / FMRIPREP / "sub-01" / "ses-01" / "func"
            / "sub-01_ses-01_task-memory_run-01_space-MNI152NLin2009cAsym_res-2_boldref.nii.gz")
     ref.parent.mkdir(parents=True, exist_ok=True)
     nib.Nifti1Image(np.zeros(GRID, np.float32), affine).to_filename(str(ref))

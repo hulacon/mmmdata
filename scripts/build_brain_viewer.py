@@ -45,6 +45,7 @@ if str(_REPO_ROOT / "src" / "python") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src" / "python"))
 
 from neuroimaging import viewer  # noqa: E402
+from neuroimaging.constants import DEFAULT_VARIANT  # noqa: E402
 
 ARTIFACT_CAP_MB = 16.0
 R2_FLOOR_DEFAULT = 10.0  # percent, the pilot's supra-threshold cut
@@ -190,7 +191,7 @@ def _prf_unit(root, subject, session):
     if session is None:
         d = root / "prf" / f"sub-{subject}"
         base = f"sub-{subject}_task-prf"
-        fp = root / "fmriprep" / f"sub-{subject}"
+        fp = root / DEFAULT_VARIANT / f"sub-{subject}"
         # fMRIPrep's T1w carries an acq- entity in this dataset and no space-
         # (it IS the T1w space); pick it without hardcoding acq. It sits at the
         # subject level (sub-03/04/05) or, where fMRIPrep kept the session of
@@ -208,7 +209,7 @@ def _prf_unit(root, subject, session):
     else:
         d = root / "prf_unpooled" / f"sub-{subject}" / f"ses-{session}"
         base = f"sub-{subject}_ses-{session}_task-prf"
-        underlay = (root / "fmriprep" / f"sub-{subject}" / f"ses-{session}"
+        underlay = (root / DEFAULT_VARIANT / f"sub-{subject}" / f"ses-{session}"
                     / "func" / f"{base}_run-01_desc-coreg_boldref.nii.gz")
         label = f"sub-{subject} ses-{session}"
         space = "func"
@@ -262,7 +263,7 @@ def _prf_volume(args, root, out_dir):
 
 def _prf_surface(args, root, out_dir, hemi):
     prf, base, _space, _underlay, label = _prf_unit(root, args.subject, args.session)
-    fs = (root / "fmriprep" / "sourcedata" / "freesurfer"
+    fs = (root / DEFAULT_VARIANT / "sourcedata" / "freesurfer"
           / f"sub-{args.subject}" / "surf")
     mesh = fs / f"{HEMIS[hemi]}.{args.surf}"
     curv = fs / f"{HEMIS[hemi]}.curv"

@@ -51,6 +51,7 @@ from neuroimaging.glm.reference import reference_config  # noqa: E402
 from neuroimaging.io import mask_intersection  # noqa: E402
 
 import mmmget  # noqa: E402
+from neuroimaging.constants import recorded_variant  # noqa: E402
 
 #: The bake-off's nine contrasts, by model.
 BAKEOFF = {
@@ -238,7 +239,7 @@ def main(argv=None) -> int:
             # excluded since must still be found, not reported missing
             found = {(r.session, r.run): r for r in mmmget.runs(
                 subject=subject, task=_task_of(all_runs[0]),
-                variant=meta["config"]["variant"], space=args.space, bids_root=bids_root,
+                variant=recorded_variant(meta["config"]["variant"]), space=args.space, bids_root=bids_root,
                 include_excluded=True)}
             mask_img, mask = mask_intersection([found[tuple(w)] for w in meta["stand_in_metadata_runs"]])
             args.maps.mkdir(parents=True, exist_ok=True)

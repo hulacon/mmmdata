@@ -162,16 +162,18 @@ class ProjectPaths:
     @cached_property
     def fmriprep_dir(self) -> Path:
         """fMRIPrep derivatives directory (standard variant)."""
-        return self.output_dir / "fmriprep"
+        return self.fmriprep_dir_for("standard")
 
     #: Preprocessing variants -> fMRIPrep derivatives directory names.
-    FMRIPREP_VARIANTS = {"standard": "fmriprep", "nordic": "fmriprep_nordic"}
+    #: ``None`` is the standard preprocessing: the tree
+    #: ``neuroimaging.constants.DEFAULT_VARIANT`` names, resolved per call.
+    FMRIPREP_VARIANTS = {"standard": None, "nordic": "fmriprep_nordic"}
 
     def fmriprep_dir_for(self, variant: str | None = None) -> Path:
         """fMRIPrep derivatives directory for a preprocessing variant.
 
-        'standard' (or None) -> fmriprep/; 'nordic' -> fmriprep_nordic/
-        (NORDIC-denoised inputs).
+        'standard' (or None) -> the default tree (DEFAULT_VARIANT);
+        'nordic' -> fmriprep_nordic/ (NORDIC-denoised inputs).
         """
         key = (variant or "standard").lower()
         if key not in self.FMRIPREP_VARIANTS:
@@ -179,7 +181,11 @@ class ProjectPaths:
                 f"Unknown fMRIPrep variant '{variant}'; "
                 f"expected one of {sorted(self.FMRIPREP_VARIANTS)}"
             )
-        return self.output_dir / self.FMRIPREP_VARIANTS[key]
+        name = self.FMRIPREP_VARIANTS[key]
+        if name is None:
+            from neuroimaging.constants import DEFAULT_VARIANT
+            name = DEFAULT_VARIANT
+        return self.output_dir / name
 
     @cached_property
     def atlases_dir(self) -> Path:

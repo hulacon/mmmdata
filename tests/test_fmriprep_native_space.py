@@ -12,13 +12,13 @@ import pytest
 
 from neuroimaging import fmriprep_layout as fl
 from neuroimaging import io as nio
-from neuroimaging.constants import DEFAULT_SPACE, NATIVE_SPACE
+from neuroimaging.constants import DEFAULT_SPACE, DEFAULT_VARIANT, DERIVATIVES_DIRS, NATIVE_SPACE
 
 MNI = DEFAULT_SPACE
 
 
 def _seed(root: Path, *, native: bool, template: bool) -> Path:
-    func = root / "derivatives" / "fmriprep" / "sub-aa" / "ses-30" / "func"
+    func = root / DERIVATIVES_DIRS[DEFAULT_VARIANT] / "sub-aa" / "ses-30" / "func"
     func.mkdir(parents=True)
     prefix = "sub-aa_ses-30_task-motor_run-01"
     (func / f"{prefix}_desc-confounds_timeseries.tsv").touch()

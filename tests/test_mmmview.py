@@ -22,6 +22,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 import mmmview  # noqa: E402
 from mmmview import (Opts, Roots, Unplaceable, classify, family_of,  # noqa: E402
                      find_sidecar, parse_entities, render, resolve)
+from neuroimaging.constants import DEFAULT_VARIANT, DERIVATIVES_DIRS  # noqa: E402
+
+#: The fMRIPrep tree mmmview reads underlays and meshes from (the default),
+#: root-relative and as its directory under derivatives/.
+FMRIPREP = DERIVATIVES_DIRS[DEFAULT_VARIANT]
+FP = Path(FMRIPREP).name
 
 
 def touch(path, text=""):
@@ -36,15 +42,15 @@ def roots(tmp_path):
     """Fake derivatives tree: fMRIPrep anat in three spaces, a coreg
     boldref, FreeSurfer meshes, a stimulus image dir, no catalog."""
     d = tmp_path / "derivatives"
-    anat = d / "fmriprep" / "sub-07" / "anat"
+    anat = d / FP / "sub-07" / "anat"
     touch(anat / "sub-07_acq-MPR_desc-preproc_T1w.nii.gz")
     touch(anat / "sub-07_acq-MPR_space-MNI152NLin2009cAsym_res-2_desc-preproc_T1w.nii.gz")
     touch(anat / "sub-07_acq-MPR_space-MNI152NLin2009cAsym_res-1_desc-preproc_T1w.nii.gz")
-    func = d / "fmriprep" / "sub-07" / "ses-04" / "func"
+    func = d / FP / "sub-07" / "ses-04" / "func"
     touch(func / "sub-07_ses-04_task-floc_desc-coreg_boldref.nii.gz")
     touch(func / "sub-07_ses-04_task-floc_desc-hmc_boldref.nii.gz")
     touch(func / "sub-07_ses-04_task-motor_run-02_desc-coreg_boldref.nii.gz")
-    surf = d / "fmriprep" / "sourcedata" / "freesurfer" / "sub-07" / "surf"
+    surf = d / FP / "sourcedata" / "freesurfer" / "sub-07" / "surf"
     for h in ("lh", "rh"):
         touch(surf / f"{h}.inflated")
         touch(surf / f"{h}.pial")
@@ -299,7 +305,7 @@ class TestResolveUnderlay:
     # session holds a T1w; there is then no subject-level anat/ at all
     def _sessioned_anat(self, roots, sub, *sessions):
         for ses in sessions:
-            anat = roots.deriv / "fmriprep" / f"sub-{sub}" / f"ses-{ses}" / "anat"
+            anat = roots.deriv / FP / f"sub-{sub}" / f"ses-{ses}" / "anat"
             touch(anat / f"sub-{sub}_ses-{ses}_acq-MPR_desc-preproc_T1w.nii.gz")
             touch(anat / f"sub-{sub}_ses-{ses}_acq-MPR_space-"
                   "MNI152NLin2009cAsym_res-2_desc-preproc_T1w.nii.gz")
@@ -333,7 +339,7 @@ class TestResolveUnderlay:
         assert plan.inputs["underlay"].name == "sub-07_acq-MPR_desc-preproc_T1w.nii.gz"
 
     def test_ambiguous_underlay_lists_candidates(self, roots, tmp_path):
-        anat = roots.deriv / "fmriprep" / "sub-07" / "anat"
+        anat = roots.deriv / FP / "sub-07" / "anat"
         touch(anat / "sub-07_acq-MP2RAGE_desc-preproc_T1w.nii.gz")
         p = touch(tmp_path / "x" / "sub-07_space-T1w_stat-z_statmap.nii.gz")
         with pytest.raises(Unplaceable, match="ambiguous.*MP2RAGE.*--underlay"):
@@ -732,7 +738,7 @@ class TestRenderVolume:
 
 class TestSurfaceRender:
     def test_prf_surface_layers(self, roots, tmp_path):
-        surf = roots.deriv / "fmriprep" / "sourcedata" / "freesurfer" / "sub-07" / "surf"
+        surf = roots.deriv / FP / "sourcedata" / "freesurfer" / "sub-07" / "surf"
         verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float)
         faces = np.array([[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]], np.int32)
         nib.freesurfer.write_geometry(str(surf / "lh.inflated"), verts, faces)
@@ -2137,7 +2143,7 @@ class TestGlm:
                             f"stat-{stat}_desc-{desc}_statmap.nii.gz"))
         update_tree_index(base, "referenceAR1", "test")
         # the fixture's anat underlay is an empty placeholder; render reads it
-        nib.save(nib.Nifti1Image(ones, np.eye(4)), roots.deriv / "fmriprep" /
+        nib.save(nib.Nifti1Image(ones, np.eye(4)), roots.deriv / FP /
                  "sub-07" / "anat" / "sub-07_acq-MPR_desc-preproc_T1w.nii.gz")
         return base
 
@@ -2256,7 +2262,7 @@ class TestPrfVerb:
                          d / f"sub-07_task-prf_space-T1w_desc-{param}_{pol}.nii.gz")
                 touch(d / f"sub-07_task-prf_space-fsnative_hemi-L_"
                       f"desc-{param}_{pol}.shape.gii")
-        nib.save(nib.Nifti1Image(ones, np.eye(4)), roots.deriv / "fmriprep" /
+        nib.save(nib.Nifti1Image(ones, np.eye(4)), roots.deriv / FP /
                  "sub-07" / "anat" / "sub-07_acq-MPR_desc-preproc_T1w.nii.gz")
         return d
 
@@ -2596,7 +2602,7 @@ def test_catalog_underlay_resolves_against_the_configured_root(tmp_path):
     duckdb = pytest.importorskip("duckdb")
     bids = tmp_path / "copy"
     rel = "sub-01/ses-01/func/sub-01_ses-01_task-memory_desc-coreg_boldref.nii.gz"
-    f = bids / "derivatives" / "fmriprep" / rel
+    f = bids / FMRIPREP / rel
     f.parent.mkdir(parents=True)
     f.write_bytes(b"")
     db = bids / "inventory" / "catalog.duckdb"
@@ -2606,8 +2612,7 @@ def test_catalog_underlay_resolves_against_the_configured_root(tmp_path):
                 "\"desc\" VARCHAR, suffix VARCHAR, ext VARCHAR, space VARCHAR, "
                 "res VARCHAR, root VARCHAR, dataset_relpath VARCHAR, path VARCHAR)")
     con.execute("INSERT INTO files VALUES ('01', '01', 'memory', 'coreg', 'boldref', "
-                "'.nii.gz', NULL, NULL, '/cluster/mmmdata/derivatives/fmriprep', "
-                "'derivatives/fmriprep', ?)", [rel])
+                "'.nii.gz', NULL, NULL, ?, ?, ?)", [f"/cluster/mmmdata/{FMRIPREP}", FMRIPREP, rel])
     con.close()
     roots = Roots(bids / "derivatives", bids, None, db)
     got = mmmview._catalog_underlay({"sub": "01", "ses": "01", "task": "memory"}, roots)

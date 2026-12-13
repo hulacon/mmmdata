@@ -26,6 +26,7 @@ import pytest
 
 from mmmdata_mcp import build_server
 from mmmdata_mcp import paths as paths_mod
+from neuroimaging.constants import DEFAULT_VARIANT, DERIVATIVES_DIRS
 
 SUB, SES, TASK, RUN = "01", "01", "encoding", "01"
 PREFIX = f"sub-{SUB}_ses-{SES}_task-{TASK}_run-{RUN}"
@@ -59,7 +60,7 @@ def _build_export(root: Path) -> dict[str, Path]:
            / f"sub-{SUB}_ses-{SES}_task-recall_beh.tsv",
            "trial\tresponse_text\n1\t[REDACTED]\n")
 
-    fmriprep_func = bids / "derivatives" / "fmriprep" / f"sub-{SUB}" / f"ses-{SES}" / "func"
+    fmriprep_func = bids / DERIVATIVES_DIRS[DEFAULT_VARIANT] / f"sub-{SUB}" / f"ses-{SES}" / "func"
     rows = "".join(f"{0.1 + 0.01 * i}\t0.01\t0.02\t0.01\t0.001\t0.002\t0.001\n"
                    for i in range(9))
     _write(fmriprep_func / f"{PREFIX}_desc-confounds_timeseries.tsv",

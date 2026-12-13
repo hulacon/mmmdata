@@ -201,6 +201,7 @@ from film_events import (CUT_CORPUS, CUT_RULE, CUT_SPACE, CUT_TABLE, FILM_ASR_WO
                          FILM_CHUNKS, FILM_TOKENS, _chars, event_bins, film_word_chunks,
                          film_word_onsets, film_wordless_chunks, load_cuts)
 import grayordinates as go  # noqa: E402
+from neuroimaging.constants import DEFAULT_VARIANT  # noqa: E402
 from braintwill.encoding import (BandedRidge, EncodingSpec, FrameFeatures, RidgeSpec,  # noqa: E402
                                  ScoreCache, StackSpec, cache_key, feature_set_hash, fir_design,
                                  item_design, score, stack_score)
@@ -269,9 +270,11 @@ def alignment_rows(windows: pd.DataFrame, sub: str, films: list[str] | None = No
     return rows[rows["stimulus_id"].isin(films)]
 
 
-#: Whose preprocessing the cleaned series and the TB fits come from. The run handles carry only
-#: the events and raw BOLD here, which no variant changes; named so the read says which it is.
-VARIANT = "fmriprep"
+#: The fMRIPrep tree the run handles come from: the default. The handles carry only the events
+#: and raw BOLD here, which no variant changes; named so the read says which it is.
+VARIANT = DEFAULT_VARIANT
+#: mmmget.betas()'s key for the TB fits read. It names a GLMsingle tree, not an fMRIPrep one.
+BETAS_VARIANT = "fmriprep"
 #: The film-time values (onset, play_s) the window table records and the events give must agree
 #: to this (s). The #91 reconversion rewrote the events, and some onsets now differ from the
 #: table's in the last float digit (~1e-13 s).
@@ -590,7 +593,7 @@ def tb_betas(sub: str, trials: pd.DataFrame, table: pd.DataFrame, bids_root: Pat
     The fsaverage6 betas are the grayordinates of ``table``: cortex from the surface refit,
     subcortex from the volume fit, hippocampus NaN (no TB fit). The runs are the trials'
     (session, run)s as ``mmmget.runs()`` handles, a QC-excluded one refused rather than dropped;
-    the betas are the ``enc`` arm's, read on ``VARIANT``, which mmmget records as non-standard
+    the betas are the ``enc`` arm's, read on ``BETAS_VARIANT``, which mmmget records as non-standard
     until the nordic fit exists (its decision F8). mmmget's trial table must be ``trials``
     (``tb_trials``, from the fit's own ``trial_info.csv``, which ``tb_register`` hashes) row
     for row, so the key still names what is read.
@@ -610,7 +613,7 @@ def tb_betas(sub: str, trials: pd.DataFrame, table: pd.DataFrame, bids_root: Pat
             raise RuntimeError(f"sub-{sub} {ses} {run} is QC-excluded ({h.qc_decision}); "
                                "tb-enc reads it, so decide before any score moves")
         picked.append(h)
-    b = mmmget.betas(picked, space="fsaverage6", variant=VARIANT, arm="enc", bids_root=root)
+    b = mmmget.betas(picked, space="fsaverage6", variant=BETAS_VARIANT, arm="enc", bids_root=root)
     if b.data.shape != (len(trials), len(table)):
         raise RuntimeError(f"sub-{sub}: betas {b.data.shape} for {len(trials)} trials x {len(table)} grayordinates")
     if not np.array_equal(b.trials["fit_trial"].to_numpy(), np.arange(len(trials))):
