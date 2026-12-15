@@ -109,10 +109,13 @@ def test_symlink_leaving_its_directory_is_refused(tmp_path):
     assert not (scfg.share_dir / "sub-01" / "leak.md").exists()
 
 
-def test_unmatched_include_pattern_is_reported(tmp_path):
+def test_unmatched_include_pattern_is_reported_by_a_dry_run_and_refused_by_a_sync(tmp_path):
     cfg, scfg, _ = env(tmp_path)
     scfg = ShareConfig(scfg.share_dir, scfg.top_files, scfg.include + ("derivatives/mriqcc",), scfg.exclude)
-    assert sync(scfg.share_dir, cfg, scfg).unmatched == ["derivatives/mriqcc"]
+    assert sync(scfg.share_dir, cfg, scfg, dry_run=True).unmatched == ["derivatives/mriqcc"]
+    with pytest.raises(StageError, match="derivatives/mriqcc"):
+        sync(scfg.share_dir, cfg, scfg)
+    assert not scfg.share_dir.exists()
 
 
 def test_dry_run_writes_nothing(tmp_path):
@@ -143,6 +146,19 @@ def test_sync_prunes_what_left_the_source_or_the_allowlist(tmp_path):
     assert not (scfg.share_dir / "derivatives").exists()      # emptied dirs removed
     assert not (scfg.share_dir / "sub-01" / "ses-01" / "anat").exists()
     assert (work / "derivatives" / "fmriprep" / "dataset_description.json").exists()
+
+
+def test_renaming_an_included_directory_does_not_empty_the_share(tmp_path):
+    cfg, scfg, work = env(tmp_path)
+    sync(scfg.share_dir, cfg, scfg)
+    before = files(scfg.share_dir)
+    (work / "derivatives" / "fmriprep").rename(work / "derivatives" / "fmriprep_old")
+    write(work / "sub-01" / "late.tsv", "a\n")
+    with pytest.raises(StageError, match="derivatives/fmriprep"):
+        sync(scfg.share_dir, cfg, scfg)
+    assert files(scfg.share_dir) == before                    # nothing pruned, nothing added
+    rep = sync(scfg.share_dir, cfg, scfg, dry_run=True)
+    assert "derivatives/fmriprep/dataset_description.json" in rep.pruned
 
 
 def test_sync_relinks_a_file_replaced_by_rename(tmp_path):
@@ -324,6 +340,9 @@ def test_cli_exits_2_on_an_unmatched_include(tmp_path):
     scfg = ShareConfig(scfg.share_dir, scfg.top_files, scfg.include + ("derivatives/nope",), scfg.exclude)
     r = _cli(tmp_path, cfg, scfg, "plan")
     assert r.returncode == 2 and "UNMATCHED\tderivatives/nope" in r.stdout
+    r = _cli(tmp_path, cfg, scfg, "sync")
+    assert r.returncode == 2 and "derivatives/nope" in r.stderr
+    assert not scfg.share_dir.exists()                        # no version stamp either
 
 
 def test_repo_config_has_a_share_section():

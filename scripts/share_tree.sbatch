@@ -40,7 +40,7 @@ echo "Node: ${SLURMD_NODENAME}  Start: $(date)"
 SYNC=$?
 echo "sync exit ${SYNC}  $(date)"
 if [ "$SYNC" -ne 0 ]; then
-    echo "sync did not finish clean; skipping the check (see FAILED/REFUSED/UNMATCHED lines above)"
+    echo "sync did not finish clean; skipping the check (see FAILED/REFUSED lines above, or 'refused:' in the .err file)"
     exit "$SYNC"
 fi
 

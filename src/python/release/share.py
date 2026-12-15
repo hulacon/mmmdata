@@ -21,7 +21,12 @@ links** to working-tree files:
 * **sync in place**: re-running adds new links, relinks a path whose
   working-tree file was replaced, and removes paths that left the source or
   the allowlist. It is idempotent, and the tree never disappears under an
-  active share.
+  active share;
+* **a missing directory is not a removal**: when an ``include`` pattern
+  matches nothing in the working tree (a renamed or unmounted directory), the
+  sync refuses before it changes anything, because every file already shared
+  from that directory would otherwise be pruned. To stop sharing a
+  directory, take its pattern out of ``include``.
 
 A hard link shares the file, not a snapshot of it. A working-tree file edited
 in place changes in the share tree too, unchecked; a file replaced by rename
@@ -211,11 +216,18 @@ class SyncReport:
 def sync(share_root: str | Path, cfg: ReleaseConfig, scfg: ShareConfig,
          dry_run: bool = False) -> SyncReport:
     """Make ``share_root`` hold exactly :func:`plan`'s links. Writes only under
-    ``share_root``; the working tree is read (and its link counts rise)."""
+    ``share_root``; the working tree is read (and its link counts rise).
+
+    Refuses, with nothing written, when an ``include`` pattern matches nothing.
+    A dry run reports it in ``unmatched`` instead, with what would be pruned."""
     root = check_share_root(share_root, cfg)
     p = plan(cfg.bids_root, scfg)
     rep = SyncReport(str(root), dry_run, excluded=p.excluded, refused=p.refused,
                      unmatched=p.unmatched)
+    if p.unmatched and not dry_run:
+        raise StageError(f"[share] include matches nothing in {cfg.bids_root}: {', '.join(p.unmatched)}. "
+                         "Nothing was changed; a sync would prune whatever is already shared from there. "
+                         "Fix the pattern, or remove it to stop sharing that directory")
     if not dry_run:
         root.mkdir(parents=True, exist_ok=True)
         if not (root / MARKER).exists():
