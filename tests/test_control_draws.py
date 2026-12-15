@@ -182,3 +182,18 @@ def test_write_draws_writes_each_set_per_film_from_the_written_pool(cd, tmp_path
     np.savez(pool / "u.npz", bases=np.zeros((0, 5, 2), np.float32))  # a source-only set
     assert "u" not in cd.write_draws(tmp_path, "p", ["s", "u"], ["film-a"])
     assert not (pool / "draws" / "u").exists()
+
+
+def test_r030_sets_partition_its_members_and_only_the_motion_set_draws_from_d(cd):
+    decl = cd.check_pool("r030")
+    assert cd.pool_blocks(decl) == ("V", "A", "D")
+    sets = {n: cd.set_spec(e) for n, e in decl["sets"].items()}
+    va = {s["members"][0] for n, s in sets.items() if n.startswith("m-")}
+    nameable, embed = set(sets["fr-nameable"]["members"]), set(sets["fr-embed"]["members"])
+    assert nameable | embed == va and not nameable & embed
+    assert set(sets["fr-strict"]["members"]) < set(sets["fr-noprobe"]["members"]) < nameable
+    assert set(sets["fr-nameable-d"]["members"]) - nameable == {"motion", "moten"}
+    for n in ("fr-nameable", "fr-noprobe", "fr-strict"):
+        assert set(sets[n]["within"]) == va
+    assert set(sets["fr-nameable-d"]["within"]) - va == {"motion", "moten", "vjepa2"}
+    assert not sets["fr-embed"]["draws"]

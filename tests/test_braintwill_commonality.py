@@ -1072,6 +1072,30 @@ def test_pspace_frontier_arms_declare_their_sources_and_draw_their_one_set(harne
         harness.check_arm("pspace-banding@d000")
 
 
+def test_pspace030_arms_read_the_released_blocks_and_the_r030_pool(harness):
+    arms = [a for a in harness.COMMON_ARMS if a.startswith("pspace030-")]
+    assert len(arms) == 7
+    for arm in arms:
+        for srcs in harness.check_arm(arm).values():
+            assert not any("021" in s for s in srcs), arm
+    assert harness.check_arm("pspace030-fr-nameable-d@d007")["n"] == ("ctrl:r030.fr-nameable-d.d007",)
+    # the P blocks are one source list everywhere, so the arms share P's fits
+    assert (harness.check_arm("pspace030-frontier")["p"] == harness.check_arm("pspace030-banding")["blocks"]
+            == harness.check_arm("pspace030-pd")["p"])
+    with pytest.raises(ValueError, match="exactly one"):  # no control set: no draw arm
+        harness.check_arm("pspace030-pd@d000")
+
+
+def test_pspace030_sources_are_sets_the_pool_declares(harness):
+    spec = importlib.util.spec_from_file_location("control_draws", HERE / "control_draws.py")
+    cd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cd)
+    sets = cd.POOLS["r030"]["sets"]
+    named = {s[len("ctrl:r030."):] for a in harness.COMMON_ARMS if a.startswith("pspace030-")
+             for srcs in harness.check_arm(a).values() for s in srcs if s.startswith("ctrl:")}
+    assert named == set(sets)
+
+
 def test_readout_arms_declare_four_blocks_by_three_sets_plus_attribution(harness):
     arms = harness.readout_arms("r021")
     assert len(arms) == 16 and set(arms) <= set(harness.COMMON_ARMS)

@@ -1243,8 +1243,8 @@ RESCUE_TAG = re.compile(r"[a-z0-9][a-z0-9_-]*")
 #: (model-readout R12). L's fit rows are transcript chunks (key ``stimulus_id,chunk_idx``), so
 #: its projection is chunk-keyed and is placed on the word grid (``film_block_words``); V's and
 #: A's are frame-keyed (``film_block_frames``).
-#: D (motion) is projectable and scored as a block source, frame-keyed like V, but has no rescue
-#: members (it has one member, ``motion``), so it is not in ``RESCUE_FILM_TABLE``.
+#: D (motion) is projectable and scored as a block source, frame-keyed like V, but no rescue test
+#: reads its members, so it is not in ``RESCUE_FILM_TABLE``.
 BLOCK_FILM_TABLE = {**RESCUE_FILM_TABLE, "D": "movies_frames"}
 #: Blocks whose projection rows are transcript chunks, not frames.
 CHUNK_BLOCKS = ("L",)
@@ -1317,7 +1317,7 @@ def rescue_projection(out: Path, block: str, corpus: str) -> Path:
 def read_projection(path: Path) -> pd.DataFrame:
     """A ``rescue.py project`` table; missing is an error naming the verb that writes it."""
     if not Path(path).exists():
-        raise SystemExit(f"{path} is missing; run rescue.py project for this block and corpus")
+        raise SystemExit(f"{path} is missing; run rescue.py project (or released) for this block and corpus")
     side = Path(path).with_suffix(".json")
     if not side.exists():
         raise SystemExit(f"{side} is missing: a projection without its sidecar has no provenance")
@@ -1459,7 +1459,7 @@ COMMON_GROUP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 #: - ``ctrl:<pool>.<set>`` a control set as one member, and ``ctrl:<pool>.<set>.d<NNN>`` draw NNN
 #:   of its matched-subspace control (``control_draws.py`` writes both; ``film_ctrl_features``);
 #: - ``block:<B>`` a psytwill block's scores on the films, ``rescue.py project --corpus movies``'s
-#:   table for block ``<B>`` (a letter of ``BLOCK_FILM_TABLE`` or ``<letter>.<tag>``), every
+#:   (or, for a released block, ``rescue.py released``'s) table for block ``<B>`` (a letter of ``BLOCK_FILM_TABLE`` or ``<letter>.<tag>``), every
 #:   component. V and A are frame-keyed (``film_block_frames``); L is chunk-keyed and placed on
 #:   the word grid (``film_block_words``).
 #:
@@ -1530,6 +1530,25 @@ COMMON_ARMS: dict[str, dict[str, tuple[str, ...]]] = {
             "speech_rate", "timbre", "tonal")),
     },
 }
+
+#: The 0.3.0 frontier and banding arms (psytwill-space-0.3.0-build, the E3 standard reads): the
+#: ``pspace-`` arms' shapes on release 0.3.0. The blocks are the released store tables at the film
+#: grain's K (``rescue.py released``), so an arm reads the coordinates a store user gets. D (motion)
+#: enters two arms only: the P blocks with D beside them, and the nameable set with D's two
+#: nameable members (``r030``'s ``fr-nameable-d``).
+PSPACE030_P = ("block:V.f030", "block:A.f030-centred")
+PSPACE030_MEMBERS = ("clip", "depth", "dinov2", "ebind", "emonet", "gist", "llstat", "saliency",
+                     "clap", "conversation", "ebind_audio", "egemaps", "music_emotion", "onsets", "pitch",
+                     "psychoacoustic", "rhythm", "speech", "speech_rate", "timbre", "tonal")
+COMMON_ARMS.update({
+    "pspace030-frontier": {"p": PSPACE030_P, "e": ("model:ebind", "model:ebind_audio"),
+                           "embed": ("ctrl:r030.fr-embed",)},
+    **{f"pspace030-fr-{s}": {"e": ("model:ebind", "model:ebind_audio"), "n": (f"ctrl:r030.fr-{s}",)}
+       for s in ("nameable", "noprobe", "strict", "nameable-d")},
+    "pspace030-banding": {"blocks": PSPACE030_P,
+                          "members": tuple(f"ctrl:r030.m-{m}" for m in PSPACE030_MEMBERS)},
+    "pspace030-pd": {"p": PSPACE030_P, "d": ("block:D.f030",)},
+})
 
 #: model-readout settle 2(b) (mmmdata-agents readout-prereg §2.2–§4), one arm family per release
 #: control pool. Opaque = one VGG19 block of the framed functional-space cache. Decisive arms
