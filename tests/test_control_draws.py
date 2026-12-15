@@ -197,3 +197,16 @@ def test_r030_sets_partition_its_members_and_only_the_motion_set_draws_from_d(cd
         assert set(sets[n]["within"]) == va
     assert set(sets["fr-nameable-d"]["within"]) - va == {"motion", "moten", "vjepa2"}
     assert not sets["fr-embed"]["draws"]
+
+
+def test_the_driver_imports_without_duckdb():
+    """The build runs in the stimulus-feature env, which has no duckdb; films.py reaches mmmget,
+    so nothing on that import path may need it."""
+    import subprocess
+    import sys
+
+    code = ("import importlib.util, sys; sys.modules['duckdb'] = None; "
+            f"s = importlib.util.spec_from_file_location('control_draws', {str(HERE / 'control_draws.py')!r}); "
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)")
+    got = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert got.returncode == 0, got.stderr[-2000:]

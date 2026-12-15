@@ -26,11 +26,17 @@ Usage:
     report = catalog.resolution_report(db_path, subjects=["03"])
 """
 
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import duckdb
+# duckdb is imported where a connection is used, not here: mmmget imports this module, and
+# scripts that read no catalog run in envs without duckdb (the stimulus-feature env).
+if TYPE_CHECKING:
+    import duckdb
 
 CATALOG_RELPATH = Path("inventory") / "catalog.duckdb"
 
@@ -67,6 +73,8 @@ def sweep_report(db_path: Path | str) -> dict | None:
     (when it ran, ISO 8601), among others. None when the catalog has no
     ``sweep_meta`` report, i.e. it was not built by the duckbrain engine.
     """
+    import duckdb
+
     conn = connect_readonly(db_path)
     try:
         row = conn.execute(
@@ -112,6 +120,8 @@ def connect_readonly(db_path: Path | str) -> duckdb.DuckDBPyConnection:
 
     Raises FileNotFoundError (naming the fix) if it does not exist.
     """
+    import duckdb
+
     db = Path(db_path)
     if not db.exists():
         raise FileNotFoundError(
