@@ -54,7 +54,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
-import duckdb
 import numpy as np
 import pandas as pd
 
@@ -234,6 +233,8 @@ def _read(group: str, model: str, ids: Optional[Iterable[str]],
         feature = list(feature)
         where.append(f"feature IN ({', '.join('?' * len(feature))})")
         params += feature
+    import duckdb  # here, not at the top: importing mmmget must not need it
+
     con = duckdb.connect()
     try:
         con.execute("SET enable_progress_bar = false")

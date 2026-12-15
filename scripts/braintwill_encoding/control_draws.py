@@ -81,7 +81,7 @@ KEY = ("stimulus_id", "time")
 TREE = "encoding_harness"
 CONTROLS = "controls"
 #: The films store table each release block's members are read from.
-BLOCK_TABLES = {"V": "movies_frames", "A": "movies_audio_frames"}
+BLOCK_TABLES = {"V": "movies_frames", "A": "movies_audio_frames", "D": "movies_frames"}
 
 #: The release sets a pool's block members: ``block`` names one block, ``blocks`` several (their
 #: members are pool sources by member name, so member names must not repeat across blocks);
@@ -100,11 +100,23 @@ BLOCK_TABLES = {"V": "movies_frames", "A": "movies_audio_frames"}
 #: ``r021`` is release 0.2.1's one shared pool (one arm build per release; mmmdata-agents
 #: model-readout 2026-11-19, psytwill-space-next 2026-11-20). Its set lists are copied from
 #: those efforts' decisions, which own them; the comments name where each comes from.
+#:
+#: ``r030`` is release 0.3.0's shared pool: the same frontier sets from its V and A members
+#: (psytwill-space-0.3.0-build, the E3 standard reads), plus block D, which only
+#: ``fr-nameable-d`` and its draws read. ``r021``'s extra sources are in the pool with no set
+#: naming them yet.
 _V021 = ("clip", "depth", "dinov2", "ebind", "emonet", "faces_extent", "faces_layout", "gist",
          "llstat", "resmem", "saliency")
 _A021 = ("clap", "conversation", "ebind_audio", "egemaps", "loudness", "music_emotion", "onsets",
          "pitch", "psychoacoustic", "rhythm", "speech", "speech_emotion", "speech_rate", "timbre",
          "tonal")
+_V030 = ("clip", "depth", "dinov2", "ebind", "emonet", "gist", "llstat", "saliency")
+_A030 = ("clap", "conversation", "ebind_audio", "egemaps", "music_emotion", "onsets", "pitch",
+         "psychoacoustic", "rhythm", "speech", "speech_rate", "timbre", "tonal")
+_D030 = ("motion", "moten", "vjepa2")
+_EMBED030 = ("clip", "dinov2", "ebind", "clap", "ebind_audio")
+_NAMEABLE030 = tuple(m for m in _V030 + _A030 if m not in _EMBED030)
+_PROBE030 = ("saliency", "emonet", "music_emotion")
 _E_WORD_AUDIO = ("word-on", "cuts", "store:movies_audio_frames:speech_rate.speech_rate_words",
                  "store:movies_audio_frames:onsets", "store:movies_audio_frames:loudness",
                  "store:movies_frames:motion")
@@ -173,6 +185,28 @@ POOLS: dict[str, dict] = {
             "fr-embed": {"members": ("clip", "dinov2", "ebind", "clap", "ebind_audio"), "draws": False},
             # Block-vs-member banding (§6): each V + A member alone, in its fit-time coordinates.
             **{f"m-{m}": {"members": (m,), "draws": False} for m in _V021 + _A021},
+        },
+        "n": 100, "n_pool": 2000, "tol": 0.01, "seed": 0,
+    },
+    "r030": {
+        "release": "0.3.0",
+        "blocks": ("V", "A", "D"),
+        "skip": {},
+        "extra": _E_WORD_AUDIO,
+        "sets": {
+            # The r021 fr- sets' rules on 0.3.0's members: nameable = every V + A member but the
+            # embeddings; -noprobe drops the probe members; -strict also drops depth (a learned
+            # model with no check-register row). Their draws never reach block D.
+            "fr-nameable": {"members": _NAMEABLE030, "within": _V030 + _A030},
+            "fr-noprobe": {"members": tuple(m for m in _NAMEABLE030 if m not in _PROBE030),
+                           "within": _V030 + _A030},
+            "fr-strict": {"members": tuple(m for m in _NAMEABLE030 if m not in _PROBE030 + ("depth",)),
+                          "within": _V030 + _A030},
+            # The nameable set with D's two nameable motion members, against draws that can reach D.
+            "fr-nameable-d": {"members": _NAMEABLE030 + ("motion", "moten"),
+                              "within": _V030 + _A030 + _D030},
+            "fr-embed": {"members": _EMBED030, "draws": False},
+            **{f"m-{m}": {"members": (m,), "draws": False} for m in _V030 + _A030},
         },
         "n": 100, "n_pool": 2000, "tol": 0.01, "seed": 0,
     },

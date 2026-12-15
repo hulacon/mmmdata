@@ -187,7 +187,7 @@ def test_tb_betas_read_the_trials_runs_through_mmmget(harness, fake_betas):
     np.testing.assert_array_equal(out, fake_betas.data)
     assert [(r.session, r.run) for r in fake_betas.picked] == [("04", 1), ("04", 2), ("05", 1)]
     assert fake_betas.kw["space"] == "fsaverage6" and fake_betas.kw["arm"] == "enc"
-    assert fake_betas.kw["variant"] == harness.VARIANT
+    assert fake_betas.kw["variant"] == harness.BETAS_VARIANT
 
 
 def test_tb_betas_refuse_an_excluded_run(harness, fake_betas):

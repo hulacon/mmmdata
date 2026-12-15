@@ -23,6 +23,12 @@ Verbs:
            ``psytwill space subspaces`` result's objects instead (films only), to
            ``<derivatives>/encoding_harness/subspaces/projection/movies_<B>.parquet``: the
            harness's ``subspaces`` verb scores each one
+  released a released block's film scores as the stimulus feature store holds them, written where
+           ``project`` writes (films; V, A or D). ``--k`` keeps the first K components. This is
+           not ``project --k``: a release places a row with absent members at the largest k its
+           pattern solves stably and a reader takes the first K, while ``project --k`` re-solves
+           at K, so the two differ on every such row. A row placed below K is undefined past its
+           own k, as in the store
   read     one register's rule over every subject for a block and its members -> JSON + CSV
   compare  descriptive, no rule: named arms (any harness spaces with per-group sums) side by
            side per ROI, with paired bootstrap intervals for each arm and each named contrast
@@ -39,6 +45,7 @@ masked columns in a subject is not scored for that subject.
 
 Usage:
     python rescue.py project --block V --corpus movies --manifest <fit>.json
+    python rescue.py released --block A.<tag> --release <version> [--k <k>]
     python rescue.py read --block V --members m1,m2 --register films --out <dir>
     python rescue.py project --block A.<tag> --corpus movies --manifest <fit>.json [--k <k>]
     python rescue.py project --block L.<tag> --corpus movies --manifest <fit>.json --subspaces <sub>.json
@@ -201,6 +208,76 @@ def cmd_project(args) -> None:
     }
     out.with_suffix(".json").write_text(json.dumps(side, indent=2) + "\n")
     print(f"wrote {out}")
+
+
+# ---------------------------------------------------------------------------
+# released
+# ---------------------------------------------------------------------------
+
+#: Block -> the films store table that holds a release's scores of it (frame-keyed blocks only).
+RELEASED_FILM_TABLE = {"V": "movies_psytwill_space_frames", "A": "movies_psytwill_space_audio_frames",
+                       "D": "movies_psytwill_space_motion_frames"}
+
+
+def released_wide(long: pd.DataFrame, model: str, k_block: int, k: int) -> pd.DataFrame:
+    """One row per (stimulus_id, time), the block's first ``k`` components in order, from the
+    store's long rows of ``model``. The table must hold exactly the block's ``k_block`` components:
+    fewer or more means it is another release's."""
+    want = [f"{model}_{i:03d}" for i in range(k_block)]
+    got = set(long["feature"])
+    if got != set(want):
+        raise SystemExit(f"the store table holds {len(got)} {model} components, the release declares {k_block} "
+                         f"(first difference: {sorted(got ^ set(want))[:3]})")
+    if long.duplicated(["stimulus_id", "time", "feature"]).any():
+        raise SystemExit(f"{model}: the store table repeats a (stimulus_id, time, feature) row")
+    wide = long.pivot(index=["stimulus_id", "time"], columns="feature", values="value")[want[:k]]
+    wide.columns.name = None
+    return wide.reset_index()
+
+
+def cmd_released(args) -> None:
+    import pyarrow.parquet as pq
+    from core.config import load_config
+
+    paths = h.Paths()
+    stream = h.block_stream(args.block)
+    if stream not in RELEASED_FILM_TABLE:
+        raise SystemExit(f"block {args.block}: released scores are read for {sorted(RELEASED_FILM_TABLE)} only")
+    rel_path = (Path(load_config()["paths"]["fit_corpora_dir"]) / "space" / "releases"
+                / f"psytwill-space_{args.release}.json")
+    rel = json.loads(rel_path.read_text())
+    if stream not in rel["blocks"]:
+        raise SystemExit(f"{rel_path} has no block {stream}")
+    k_block = int(rel["blocks"][stream]["k"])
+    k = projection_k(rel["blocks"][stream], args.k)
+    model = f"{rel['model_prefix']}_{stream.lower()}"
+    table = Path(paths.stimfeat) / "psytwill" / f"{RELEASED_FILM_TABLE[stream]}_features.parquet"
+    # the table names the per-grain sidecar its rows came from; that sidecar pins the release
+    source = Path(json.loads(table.with_suffix(".meta.json").read_text())["model_labels_from"][model]["path"])
+    pinned, rel_sha = json.loads(source.read_text())["input"]["release_sha256"], sha256(rel_path)
+    if pinned != rel_sha:
+        raise SystemExit(f"{table} was projected from another release ({source}: {pinned[:12]}, "
+                         f"{rel_path.name}: {rel_sha[:12]})")
+    out = h.rescue_projection(paths.out, args.block, h.RESCUE_CORPUS["films"])
+    if out.exists() and not args.force:
+        raise SystemExit(f"{out} exists; a projection is replaced only with --force")
+    long = pq.read_table(table, columns=["stimulus_id", "time", "feature", "value"],
+                         filters=[("model", "==", model)]).to_pandas()
+    wide = released_wide(long, model, k_block, k)
+    short = int(wide.iloc[:, 2:].isna().any(axis=1).sum())
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wide.to_parquet(out, index=False)
+    side = {
+        "block": args.block, "corpus": h.RESCUE_CORPUS["films"], "k": k, "k_fit": k_block,
+        "members": rel["blocks"][stream]["members"],
+        "release": {"path": str(rel_path), "version": rel["version"], "sha256": rel_sha},
+        "features": {"path": str(table), "sha256": sha256(table)},
+        "view": "the released store table's scores, first k components",
+        "causal": False, "rows": len(wide), "rows_undefined_within_k": short,
+        "created": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+    }
+    out.with_suffix(".json").write_text(json.dumps(side, indent=2) + "\n")
+    print(f"wrote {out}: {len(wide)} rows x {k} of {k_block} components, {short} rows undefined within them")
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +598,11 @@ def main() -> None:
                    help="read windowed columns as trailing windows (`space project --causal`; time-keyed blocks "
                         "only, and the fit must carry window labels). Brain reads of A use it (step-5 S1)")
     p.add_argument("--force", action="store_true")
+    d = sub.add_parser("released")
+    d.add_argument("--block", required=True, type=_projectable, help="the projection's name, <letter>.<tag>")
+    d.add_argument("--release", required=True, help="the psytwill-space version the store table must be from")
+    d.add_argument("--k", type=int, help="keep the first K components (default: the block's k)")
+    d.add_argument("--force", action="store_true")
     r = sub.add_parser("read")
     r.add_argument("--block", required=True, type=_block, help="a block letter or <letter>.<tag>")
     r.add_argument("--members", required=True, help="comma-separated members scored as rescue-<B>+<m>")
@@ -543,7 +625,7 @@ def main() -> None:
     c.add_argument("--trim-final-frame", action="store_true",
                    help="films: read the scores fitted with the final-frame trim (harness.py score --trim-final-frame)")
     args = ap.parse_args()
-    {"project": cmd_project, "read": cmd_read, "compare": cmd_compare}[args.verb](args)
+    {"project": cmd_project, "released": cmd_released, "read": cmd_read, "compare": cmd_compare}[args.verb](args)
 
 
 if __name__ == "__main__":
