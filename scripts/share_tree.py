@@ -22,9 +22,10 @@ A sync also writes SHARE_VERSION.json and SHARE_MANIFEST.tsv.gz into the tree
 (a copy of both goes beside --report), and says so when the contents changed
 but the newest CHANGES entry did not.
 
-Exit codes: 0 success / clean, 1 check findings, 2 refused or failed (a
-sync that could not link a file, refused a symlink, or found an `include`
-pattern matching nothing exits 2 after doing everything else).
+Exit codes: 0 success / clean, 1 check findings, 2 refused or failed. A sync
+that could not link a file or refused a symlink exits 2 after doing everything
+else. A sync with an `include` pattern that matches nothing changes nothing:
+it would prune all that was shared from there. `plan` shows what that is.
 """
 
 import argparse
