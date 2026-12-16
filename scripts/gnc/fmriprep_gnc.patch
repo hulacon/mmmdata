@@ -1,0 +1,253 @@
+--- a/nipost/resampling.py
++++ b/nipost/resampling.py
+@@ -43,6 +43,7 @@
+     prefilter: bool = True,
+     *,
+     fmap_space: FieldmapSpace = 'target',
++    gnc: tuple[np.ndarray, np.ndarray] | None = None,
+ ) -> np.ndarray:
+     """Resample a volume at specified coordinates
+ 
+@@ -119,9 +120,18 @@
+         vsm = fmap_hz * trt
+     coordinates[axis, ...] += vsm
+ 
++    sample = coordinates
++    if gnc is not None:
++        # coordinates are now voxels of the gradient-unwarped volume, which shares the grid of
++        # data. The displacement takes each to the voxel of data it was imaged at.
++        shift, gnc_jac = gnc
++        sample = coordinates + np.stack(
++            [ndi.map_coordinates(s, coordinates, order=1, mode='nearest') for s in shift]
++        )
++
+     result = ndi.map_coordinates(
+         data,
+-        coordinates,
++        sample,
+         output=output,
+         order=order,
+         mode=mode,
+@@ -144,6 +154,11 @@
+         jac = 1 + trt * (fieldmap_gradient @ step.astype('f4'))
+         result *= np.clip(jac, 0, None)
+ 
++    if gnc is not None:
++        if fieldmap_gradient is not None and fmap_space == 'source':
++            raise NotImplementedError('gnc with a source-space fieldmap gradient')
++        result *= ndi.map_coordinates(gnc_jac, coordinates, order=1, mode='nearest')
++
+     return result
+ 
+ 
+@@ -162,6 +177,7 @@
+     nthreads: int = 1,
+     *,
+     fmap_space: FieldmapSpace = 'target',
++    gnc: tuple[np.ndarray, np.ndarray] | None = None,
+ ) -> np.ndarray:
+     """Resample a 4D time series at specified coordinates
+ 
+@@ -269,6 +285,7 @@
+             cval,
+             prefilter,
+             fmap_space=fmap_space,
++            gnc=gnc,
+         )
+ 
+     # Order F ensures individual volumes are contiguous in memory
+@@ -291,6 +308,7 @@
+                 cval=cval,
+                 prefilter=prefilter,
+                 fmap_space=fmap_space,
++                gnc=gnc,
+             )
+             for volid, volume in enumerate(np.rollaxis(data, -1, 0))
+         ]
+@@ -315,6 +333,8 @@
+     mode: InterpolationMode = 'grid-constant',
+     cval: float = 0.0,
+     prefilter: bool = True,
++    gnc_warp: SpatialImage | None = None,
++    gnc_jacobian: SpatialImage | None = None,
+ ) -> T:
+     r"""Resample a 3- or 4D image into a target space, applying head-motion
+     and susceptibility-distortion correction simultaneously.
+@@ -464,6 +484,21 @@
+         g_mm = fieldmap_gradient.get_fdata(dtype='f4')[..., 0, :]
+         gradient = g_mm @ vox2ras[:3, :3].astype('f4')
+ 
++    gnc = None
++    if (gnc_warp is None) != (gnc_jacobian is None):
++        raise ValueError('gnc_warp and gnc_jacobian must be given together')
++    if gnc_warp is not None:
++        for name, image, shape in (
++            ('gnc_warp', gnc_warp, (*source.shape[:3], 3)),
++            ('gnc_jacobian', gnc_jacobian, source.shape[:3]),
++        ):
++            if image.shape != shape or not np.allclose(image.affine, source.affine, atol=1e-3):
++                raise ValueError(f'{name} must be on the voxel grid of source, with shape {shape}')
++        gnc = (
++            np.moveaxis(gnc_warp.get_fdata(dtype='f4'), -1, 0),
++            gnc_jacobian.get_fdata(dtype='f4'),
++        )
++
+     resampled_data = resample_series(
+         data=source.get_fdata(dtype='f4'),
+         coordinates=mapped_coordinates.T.reshape((3, *target.shape[:3])),
+@@ -478,6 +513,7 @@
+         cval=cval,
+         prefilter=prefilter,
+         fmap_space=fieldmap_space,
++        gnc=gnc,
+     )
+     # Geometry from target and timing from source; the rest of either header (a mask's
+     # intent and calibration, say) does not describe the output
+--- a/fmriprep/interfaces/resampling.py
++++ b/fmriprep/interfaces/resampling.py
+@@ -67,6 +67,13 @@
+         'the gradient using central differences. '
+         'If provided, intensities are modulated by the Jacobian of the distortion.',
+     )
++    gnc_warp = File(
++        exists=True,
++        requires=['gnc_jacobian'],
++        desc='Gradient-nonlinearity displacement on the grid of in_file, in voxels, from '
++        'unwarped voxel to voxel of in_file',
++    )
++    gnc_jacobian = File(exists=True, desc='Jacobian determinant of gnc_warp')
+     num_threads = traits.Int(1, usedefault=True, desc='Number of threads to use for resampling')
+     output_data_type = traits.Str('float32', usedefault=True, desc='Data type of output image')
+     order = traits.Int(3, usedefault=True, desc='Order of interpolation (0=nearest, 3=cubic)')
+@@ -148,6 +155,8 @@
+             mode=self.inputs.mode,
+             cval=self.inputs.cval,
+             prefilter=self.inputs.prefilter,
++            gnc_warp=nb.load(self.inputs.gnc_warp) if self.inputs.gnc_warp else None,
++            gnc_jacobian=nb.load(self.inputs.gnc_jacobian) if self.inputs.gnc_jacobian else None,
+         )
+         resampled.to_filename(out_path)
+ 
+--- a/fmriprep/workflows/bold/apply.py
++++ b/fmriprep/workflows/bold/apply.py
+@@ -21,6 +21,7 @@
+     fieldmap_id: str | None = None,
+     dynamic_fieldmap: bool = False,
+     omp_nthreads: int = 1,
++    gnc: dict[str, str] | None = None,
+     name: str = 'bold_volumetric_resample_wf',
+ ) -> pe.Workflow:
+     """Resample a BOLD series to a volumetric target space.
+@@ -141,6 +142,9 @@
+         n_procs=omp_nthreads,
+         mem_gb=mem_gb['resampled'],
+     )
++    if gnc:
++        resample.inputs.gnc_warp = gnc['warp']
++        resample.inputs.gnc_jacobian = gnc['jacobian']
+ 
+     workflow.connect([
+         (inputnode, gen_ref, [
+--- a/fmriprep/workflows/bold/base.py
++++ b/fmriprep/workflows/bold/base.py
+@@ -57,6 +57,33 @@
+ from .t2s import init_t2s_reporting_wf
+ 
+ 
++def _gnc_for(bold_series: list[str], dynamic_fieldmap: bool) -> dict[str, str] | None:
++    """Gradient-nonlinearity inputs for one run, from the JSON named by FMRIPREP_GNC_MAP.
++
++    The map is keyed on the BOLD path relative to the BIDS root, with entries
++    ``source`` (the series before unwarping), ``warp`` and ``jacobian``. Without the
++    variable this is stock fMRIPrep. With it, a run that has no entry is an error.
++    """
++    import json
++    import os
++
++    if 'FMRIPREP_GNC_MAP' not in os.environ:
++        return None
++    if len(bold_series) > 1 or dynamic_fieldmap:
++        raise NotImplementedError('FMRIPREP_GNC_MAP: single-echo, static fieldmap only')
++    with open(os.environ['FMRIPREP_GNC_MAP']) as f:
++        gnc_map = json.load(f)
++    key = os.path.relpath(bold_series[0], config.execution.bids_dir)
++    if key not in gnc_map:
++        raise RuntimeError(f'FMRIPREP_GNC_MAP has no entry for {key}')
++    gnc = {k: gnc_map[key][k] for k in ('source', 'warp', 'jacobian')}
++    for path in gnc.values():
++        if not os.path.isfile(path):
++            raise FileNotFoundError(path)
++    config.loggers.workflow.info('Gradient warp for %s: %s', key, gnc)
++    return gnc
++
++
+ def init_bold_apply_wf(
+     *,
+     bold_series: list[str],
+@@ -259,7 +286,9 @@
+     #   - Save native outputs/echos only if requested
+     #
+ 
++    gnc = _gnc_for(bold_series, dynamic_fieldmap)
+     bold_native_wf = init_bold_native_wf(
++        gnc=gnc,
+         bold_series=bold_series,
+         fieldmap_id=fieldmap_id,
+         dynamic_fieldmap=dynamic_fieldmap,
+@@ -426,6 +455,7 @@
+ 
+     # Resample to anatomical space
+     bold_anat_wf = init_bold_volumetric_resample_wf(
++        gnc=gnc,
+         metadata=all_metadata[0],
+         fallback_total_readout_time=config.workflow.fallback_total_readout_time,
+         fieldmap_id=fieldmap_id if not multiecho else None,
+@@ -506,6 +536,7 @@
+         #  * Clipping BOLD after resampling
+         #  * Resampling parcellations
+         bold_std_wf = init_bold_volumetric_resample_wf(
++            gnc=gnc,
+             metadata=all_metadata[0],
+             fallback_total_readout_time=config.workflow.fallback_total_readout_time,
+             fieldmap_id=fieldmap_id if not multiecho else None,
+@@ -643,6 +674,7 @@
+         )
+ 
+         bold_MNI6_wf = init_bold_volumetric_resample_wf(
++            gnc=gnc,
+             metadata=all_metadata[0],
+             fallback_total_readout_time=config.workflow.fallback_total_readout_time,
+             fieldmap_id=fieldmap_id if not multiecho else None,
+--- a/fmriprep/workflows/bold/fit.py
++++ b/fmriprep/workflows/bold/fit.py
+@@ -791,6 +791,7 @@
+     dynamic_fieldmap: bool = False,
+     jacobian: bool = False,
+     omp_nthreads: int = 1,
++    gnc: dict[str, str] | None = None,
+     name: str = 'bold_native_wf',
+ ) -> pe.Workflow:
+     r"""
+@@ -956,7 +957,11 @@
+         echo_index.inputs.echoidx = 0
+ 
+     # BOLD source: track original BOLD file(s)
+-    bold_source = pe.Node(niu.Select(inlist=bold_series), name='bold_source')
++    # With gnc, bold_series is the gradient-unwarped series that the fit used. Resample the series
++    # it was made from, and apply the gradient warp in that one interpolation.
++    bold_source = pe.Node(
++        niu.Select(inlist=[gnc['source']] if gnc else bold_series), name='bold_source'
++    )
+     validate_bold = pe.Node(ValidateImage(), name='validate_bold')
+     workflow.connect([
+         (echo_index, bold_source, [('echoidx', 'index')]),
+@@ -999,6 +1004,9 @@
+         n_procs=omp_nthreads,
+         mem_gb=mem_gb['resampled'],
+     )
++    if gnc:
++        boldref_bold.inputs.gnc_warp = gnc['warp']
++        boldref_bold.inputs.gnc_jacobian = gnc['jacobian']
+ 
+     workflow.connect([
+         (inputnode, boldref_bold, [
