@@ -5,6 +5,8 @@ table/view names and columns the real sweep produces (subset).
 """
 
 import json
+import subprocess
+import sys
 
 import duckdb
 import pytest
@@ -269,3 +271,50 @@ class TestSweepReport:
             == "2026-01-02T03:04:05+00:00"
         assert catalog.resolution_report(swept)["catalog_swept_at"] \
             == "2026-01-02T03:04:05+00:00"
+
+
+class TestLockedCatalog:
+    """A rebuild holds the write lock; a second process must fail fast or wait, as asked."""
+
+    @pytest.fixture
+    def locked(self, mini_catalog):
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import duckdb, sys; c = duckdb.connect(sys.argv[1]); print('held', flush=True); sys.stdin.read()",
+             str(mini_catalog)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert holder.stdout.readline().strip() == "held"
+        yield mini_catalog, holder
+        holder.stdin.close()
+        holder.wait(timeout=30)
+
+    def test_fails_at_once_by_default(self, locked, monkeypatch):
+        monkeypatch.delenv(catalog.LOCK_WAIT_ENV, raising=False)
+        monkeypatch.setattr(catalog, "_sleep", lambda s: pytest.fail("waited"))
+        with pytest.raises(duckdb.IOException, match="lock"):
+            catalog.connect_readonly(locked[0])
+
+    def test_waits_until_the_lock_is_released(self, locked, monkeypatch, capsys):
+        db, holder = locked
+        monkeypatch.setenv(catalog.LOCK_WAIT_ENV, "60")
+
+        def release(_):  # the rebuild ends during the first wait
+            holder.stdin.close()
+            holder.wait(timeout=30)
+
+        monkeypatch.setattr(catalog, "_sleep", release)
+        catalog.connect_readonly(db).close()
+        assert "locked" in capsys.readouterr().err
+
+    def test_gives_up_at_the_deadline(self, locked, monkeypatch):
+        monkeypatch.setenv(catalog.LOCK_WAIT_ENV, "0.2")
+        monkeypatch.setattr(catalog, "_LOCK_POLL_S", 0.05)
+        with pytest.raises(duckdb.IOException, match="lock"):
+            catalog.connect_readonly(locked[0])
+
+    def test_other_io_errors_are_not_retried(self, tmp_path, monkeypatch):
+        bad = tmp_path / "catalog.duckdb"
+        bad.write_bytes(b"not a database" * 400)
+        monkeypatch.setenv(catalog.LOCK_WAIT_ENV, "60")
+        monkeypatch.setattr(catalog, "_sleep", lambda s: pytest.fail("waited"))
+        with pytest.raises(duckdb.Error):
+            catalog.connect_readonly(bad)

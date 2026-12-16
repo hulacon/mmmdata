@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,6 +41,13 @@ if TYPE_CHECKING:
     import duckdb
 
 CATALOG_RELPATH = Path("inventory") / "catalog.duckdb"
+
+# How long (seconds) to wait for a catalog that a rebuild holds locked. Unset or 0: fail at once,
+# which is right for interactive use and the MCP server. Long batch jobs set it (a rebuild runs
+# every night and takes minutes), so that one does not end hours of work.
+LOCK_WAIT_ENV = "MMMDATA_CATALOG_WAIT_S"
+_LOCK_POLL_S = 15.0
+_sleep = time.sleep  # tests replace this, not the shared time.sleep
 
 # Statement prefixes allowed through run_select. The read-only
 # connection already rejects writes; this gate exists to fail fast
@@ -118,7 +127,9 @@ def check_root(db_path: Path | str, bids_root: Path | str) -> dict | None:
 def connect_readonly(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     """Open a read-only connection to the catalog database.
 
-    Raises FileNotFoundError (naming the fix) if it does not exist.
+    Raises FileNotFoundError (naming the fix) if it does not exist. While a
+    rebuild holds the write lock, duckdb raises ``IOException``; with
+    ``MMMDATA_CATALOG_WAIT_S`` set, this retries for that many seconds first.
     """
     import duckdb
 
@@ -138,10 +149,23 @@ def connect_readonly(db_path: Path | str) -> duckdb.DuckDBPyConnection:
     # so nothing here needs external access. DuckDB refuses to re-enable it
     # at runtime; lock_configuration also freezes every other setting
     # against a later statement in the same query.
-    return duckdb.connect(str(db), read_only=True, config={
-        "enable_external_access": False,
-        "lock_configuration": True,
-    })
+    deadline = time.monotonic() + float(os.environ.get(LOCK_WAIT_ENV) or 0)
+    waiting = False
+    while True:
+        try:
+            return duckdb.connect(str(db), read_only=True, config={
+                "enable_external_access": False,
+                "lock_configuration": True,
+            })
+        except duckdb.IOException as err:
+            left = deadline - time.monotonic()
+            if "could not set lock" not in str(err).lower() or left <= 0:
+                raise
+            if not waiting:
+                print(f"catalog {db} is locked (a rebuild?); waiting up to {left:.0f} s",
+                      file=sys.stderr, flush=True)
+                waiting = True
+            _sleep(min(_LOCK_POLL_S, left))
 
 
 def run_select(
