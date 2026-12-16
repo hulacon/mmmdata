@@ -21,7 +21,6 @@ Registers:
           window table's, which keeps the roles and showings and is what the key hashes.
           A film's frames are placed on the run as mmmget places them: its onset snaps to the
           nearest 0.5 s bin (``placed_onset``), and the register's key names the rule.
-
   tb-enc  each subject's TBencoding trials (ses-04–18) as GLMsingle TYPED betas on the same
           89,820 grayordinates, read through ``mmmget.betas(space="fsaverage6")``: fsaverage6
           cortex from the surface refit, subcortex from the MNI fit; the hippocampus has no TB
