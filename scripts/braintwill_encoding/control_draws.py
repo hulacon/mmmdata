@@ -105,6 +105,10 @@ BLOCK_TABLES = {"V": "movies_frames", "A": "movies_audio_frames", "D": "movies_f
 #: (psytwill-space-0.3.0-build, the E3 standard reads), plus block D, which only
 #: ``fr-nameable-d`` and its draws read. ``r021``'s extra sources are in the pool with no set
 #: naming them yet.
+#:
+#: ``r030mr`` is model-readout's 0.3.0 pool (readout-prereg §11.1-11.2): block V's members and the
+#: E sources, ``moten`` included, and nothing else, so every set's draws reach the whole pool. It is
+#: separate from ``r030`` because a new source would change that pool's columns and its draws.
 _V021 = ("clip", "depth", "dinov2", "ebind", "emonet", "faces_extent", "faces_layout", "gist",
          "llstat", "resmem", "saliency")
 _A021 = ("clap", "conversation", "ebind_audio", "egemaps", "loudness", "music_emotion", "onsets",
@@ -120,6 +124,7 @@ _PROBE030 = ("saliency", "emonet", "music_emotion")
 _E_WORD_AUDIO = ("word-on", "cuts", "store:movies_audio_frames:speech_rate.speech_rate_words",
                  "store:movies_audio_frames:onsets", "store:movies_audio_frames:loudness",
                  "store:movies_frames:motion")
+_E030 = _E_WORD_AUDIO + ("store:movies_frames:moten",)
 POOLS: dict[str, dict] = {
     "dev-v010": {
         "release": "0.1.0",
@@ -207,6 +212,21 @@ POOLS: dict[str, dict] = {
                               "within": _V030 + _A030 + _D030},
             "fr-embed": {"members": _EMBED030, "draws": False},
             **{f"m-{m}": {"members": (m,), "draws": False} for m in _V030 + _A030},
+        },
+        "n": 100, "n_pool": 2000, "tol": 0.01, "seed": 0,
+    },
+    "r030mr": {
+        "release": "0.3.0",
+        "block": "V",
+        "skip": {},
+        "extra": _E030,
+        "sets": {
+            # N_full, N_strict, N_-E on 0.3.0's labels; the r021 mr- sets' rules.
+            "mr-full": ("saliency", "emonet", "gist", "llstat", "depth") + _E030,
+            "mr-strict": ("gist", "llstat", "store:movies_frames:motion", "store:movies_frames:moten",
+                          "store:movies_audio_frames:onsets", "store:movies_audio_frames:loudness"),
+            "mr-no-e": ("saliency", "emonet", "gist", "depth"),
+            **{f"m-{m}": {"members": (m,), "draws": False} for m in _V030},
         },
         "n": 100, "n_pool": 2000, "tol": 0.01, "seed": 0,
     },

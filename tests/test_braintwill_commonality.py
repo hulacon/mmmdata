@@ -1096,16 +1096,22 @@ def test_pspace030_sources_are_sets_the_pool_declares(harness):
     assert named == set(sets)
 
 
-def test_readout_arms_declare_four_blocks_by_three_sets_plus_attribution(harness):
-    arms = harness.readout_arms("r021")
+@pytest.mark.parametrize("pool, n_members", [("r021", 14), ("r030mr", 12)])
+def test_readout_arms_declare_four_blocks_by_three_sets_plus_attribution(harness, pool, n_members):
+    arms = harness.readout_arms(pool)
     assert len(arms) == 16 and set(arms) <= set(harness.COMMON_ARMS)
     for arm in arms:
-        harness.check_arm(arm)
+        decl = harness.check_arm(arm)
+        assert len(decl.get("members", ())) == (n_members if arm.endswith("-members") else 0)
+
+
+def test_readout_arms_name_their_pools_sets(harness):
     assert harness.check_arm("mr-r021-vgg19-conv1_2-no-e") == {
         "opaque": ("cache:vgg19.conv1_2",), "nameable": ("ctrl:r021.mr-no-e",)}
     assert harness.check_arm("mr-r021-vgg19-conv4_3-full@d042")["nameable"] == ("ctrl:r021.mr-full.d042",)
-    members = harness.check_arm("mr-r021-vgg19-conv2_2-members")["members"]
-    assert len(members) == 14
+    assert harness.check_arm("mr-r030mr-vgg19-conv4_3-strict@d007")["nameable"] == ("ctrl:r030mr.mr-strict.d007",)
+    new = harness.check_arm("mr-r030mr-vgg19-conv2_2-members")["members"]
+    assert "model:moten" in new and not any(m.endswith(("faces_extent", "faces_layout", "resmem")) for m in new)
     with pytest.raises(ValueError, match="exactly one"):  # eight one-member sets: no draw arm
         harness.check_arm("mr-r021-vgg19-conv2_2-members@d000")
 
@@ -1117,14 +1123,15 @@ def test_readout_member_lists_match_the_pool_declaration(harness):
     store = {"word-on": "word-on", harness.CUT_SPACE: "cuts",
              "model:speech_rate.speech_rate_words": "store:movies_audio_frames:speech_rate.speech_rate_words",
              "model:onsets": "store:movies_audio_frames:onsets",
-             "model:loudness": "store:movies_audio_frames:loudness", "model:motion": "store:movies_frames:motion"}
-    for pool in harness.READOUT_POOLS:
+             "model:loudness": "store:movies_audio_frames:loudness", "model:motion": "store:movies_frames:motion",
+             "model:moten": "store:movies_frames:moten"}
+    for pool, named in harness.READOUT_POOLS.items():
         sets = cd.POOLS[pool]["sets"]
         for name in harness.READOUT_SETS.values():
             assert name in sets
         full = cd.set_spec(sets["mr-full"])["members"]
-        assert set(full) == set(harness.READOUT_V) | {store[e] for e in harness.READOUT_E}
-        for m in harness.READOUT_V:
+        assert set(full) == set(named["v"]) | {store[e] for e in named["e"]}
+        for m in named["v"]:
             assert cd.set_spec(sets[f"m-{m}"])["members"] == (m,)
 
 
