@@ -28,6 +28,7 @@ from neuroimaging.constants import (
     DERIVATIVES_DIRS,
 )
 from neuroimaging.io import _resolve_bids_root, fmriprep_runs_on_disk
+from neuroimaging.qc import IQM_EXTENSIONS, tree_format
 
 from .steps import ValidationResult
 
@@ -134,31 +135,43 @@ def validate_mriqc(
     session: str,
     bids_root: Optional[Path] = None,
 ) -> ValidationResult:
-    """Check MRIQC JSON outputs exist for every BOLD run."""
+    """Check MRIQC wrote an IQM file for every BOLD run.
+
+    Judges ``derivatives/mriqc``, the tree the pipeline writes, whichever tree
+    ``DEFAULT_MRIQC`` has readers on. An IQM file counts only in the format of
+    the MRIQC version the tree records, so one version's leftovers cannot
+    complete a run another version did not finish.
+    """
     bids_root = _resolve_bids_root(bids_root)
     bolds = _raw_bold_files(subject, session, bids_root)
     if not bolds:
         return _make_result("mriqc", subject, session, 0, 0,
                             details=["No raw BOLDs to QC."])
 
-    mriqc_dir = (
-        bids_root / DERIVATIVES_DIRS["mriqc"]
-        / f"sub-{subject}" / f"ses-{session}" / "func"
-    )
+    root = bids_root / DERIVATIVES_DIRS["mriqc"]
+    mriqc_dir = root / f"sub-{subject}" / f"ses-{session}" / "func"
+    stems = [bold.name.removesuffix(".nii.gz") for bold in bolds]
+    written = {
+        fmt: {s for s in stems if (mriqc_dir / f"{s}{extension}").exists()}
+        for fmt, extension in IQM_EXTENSIONS.items()
+    }
+    # No recorded version (nothing has finished yet): whichever format is there,
+    # the newer one where both are.
+    current = tree_format(root) or ("parquet" if written["parquet"] else "json")
+    other = "json" if current == "parquet" else "parquet"
+
     expected = len(bolds)
-    found = 0
-    missing: list[str] = []
-    for bold in bolds:
-        # MRIQC writes *_bold.json (IQM) alongside *_timeseries.json
-        iqm_name = bold.name.replace("_bold.nii.gz", "_bold.json")
-        if (mriqc_dir / iqm_name).exists():
-            found += 1
-        else:
-            missing.append(iqm_name)
+    found = len(written[current])
+    missing = [f"{s}{IQM_EXTENSIONS[current]}" for s in stems if s not in written[current]]
 
     details = [f"Missing: {n}" for n in missing[:3]]
     if len(missing) > 3:
         details.append(f"... and {len(missing) - 3} more")
+    if written[other]:
+        details.append(
+            f"Not counted: {len(written[other])} *{IQM_EXTENSIONS[other]} file(s) "
+            "from another MRIQC version."
+        )
     return _make_result("mriqc", subject, session, expected, found, details)
 
 

@@ -202,7 +202,7 @@ def _ensure_registered() -> None:
 
     register_step(StepSpec(
         name="mriqc",
-        description="MRIQC IQM JSONs for every BOLD and anat scan.",
+        description="MRIQC metrics for every BOLD and anat scan.",
         depends_on=("bidsification",),
         variants=(),
         validate=v.validate_mriqc,

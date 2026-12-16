@@ -26,6 +26,37 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src' / 'python'))
 
 from core.config import load_config
+from neuroimaging.qc import IQM_EXTENSIONS, format_of_version
+
+
+def find_image(singularity_dir, mriqc_version):
+    """The image for this version, .sif or .simg; the .sif path to pull to if neither exists."""
+    stem = Path(singularity_dir) / f'mriqc-{mriqc_version}'
+    for extension in ('.sif', '.simg'):
+        image = Path(f'{stem}{extension}')
+        if image.exists():
+            return image
+    return Path(f'{stem}.sif')
+
+
+def format_conflict(output_dir, mriqc_version):
+    """Why running this version into output_dir would mix two versions' metrics, or ''.
+
+    MRIQC 24.x writes json and 26.x parquet, and neither removes the other's
+    files. Their values are not comparable, so one tree holds one of them.
+    """
+    wanted = format_of_version(mriqc_version)
+    if wanted is None:
+        return ''
+    for fmt, extension in IQM_EXTENSIONS.items():
+        if fmt == wanted:
+            continue
+        for modality in ('bold', 'T1w', 'T2w', 'dwi'):
+            for found in Path(output_dir).glob(f'sub-*/**/*_{modality}{extension}'):
+                return (f'{output_dir} holds another MRIQC version\'s metrics (e.g. {found.name}), '
+                        f'and {mriqc_version} writes *{IQM_EXTENSIONS[wanted]} beside them. '
+                        'Move that tree aside or pass --output-dir.')
+    return ''
 
 
 def run_mriqc(
@@ -97,7 +128,11 @@ def run_mriqc(
             "at /gpfs/projects/hulacon/shared/containers."
         )
     singularity_dir = Path(singularity_dir)
-    mriqc_image = singularity_dir / f'mriqc-{mriqc_version}.simg'
+    mriqc_image = find_image(singularity_dir, mriqc_version)
+
+    conflict = format_conflict(output_dir, mriqc_version)
+    if conflict:
+        raise SystemExit(f'ERROR: {conflict}')
 
     # Create directories
     output_dir.mkdir(parents=True, exist_ok=True)
