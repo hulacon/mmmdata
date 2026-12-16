@@ -26,6 +26,18 @@
 #   for ses in $(seq -f "ses-%02g" 1 30); do
 #     sbatch --export=ALL,FPREP_SUBJECT=sub-03,FPREP_SESSION=$ses resample_bold_to_func.sbatch
 #   done
+#
+# FMRIPREP_IMAGE sets the container (default: fMRIPrep 24.1.1). Use the version that
+# made the tree: 24.1 and 25.2 build the fieldmap differently at the edge of the
+# field of view.
+#
+# A tree from fMRIPrep 26 on needs the gradient-nonlinearity warp. For one, also
+# export:
+#   FPREP_TREE      the tree, relative to the BIDS root
+#   INPUT_TREE      the dataset fMRIPrep read, relative to the BIDS root (sidecars)
+#   GNC_MAP         the map duckbrain gave that run (FMRIPREP_GNC_MAP):
+#                   derivatives/gnc/sub-##/ses-##/sub-##_ses-##_gncmap.json
+#   GNC_PATCH_DIR   <duckbrain>/patches/fmriprep/<version>
 #==============================================================================
 
 if [ -z "${FPREP_SUBJECT}" ] || [ -z "${FPREP_SESSION}" ]; then
@@ -50,7 +62,7 @@ echo ""
 export REPO_ROOT="/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata"
 source "${REPO_ROOT}/scripts/load_config.sh"
 
-FMRIPREP_IMAGE="${SINGULARITY_DIR}/fmriprep-24.1.1.simg"
+FMRIPREP_IMAGE="${FMRIPREP_IMAGE:-${SINGULARITY_DIR}/fmriprep-24.1.1.simg}"
 if [ ! -f "${FMRIPREP_IMAGE}" ]; then
     echo "ERROR: fMRIPrep container not found: ${FMRIPREP_IMAGE}"
     exit 1
@@ -59,7 +71,19 @@ fi
 WORK_DIR="${REPO_ROOT}/work_resample_func/${FPREP_SUBJECT}_${FPREP_SESSION}_${SLURM_JOB_ID}"
 mkdir -p "${WORK_DIR}"
 
+BINDS=() ARGS=()
+if [ -n "${GNC_MAP:-}" ]; then
+    [ -n "${GNC_PATCH_DIR:-}" ] || { echo "ERROR: GNC_MAP needs GNC_PATCH_DIR (<duckbrain>/patches/fmriprep/<version>)"; exit 1; }
+    SPECS=$(bash "${REPO_ROOT}/scripts/gnc_patch_binds.sh" "${GNC_PATCH_DIR}" "${FMRIPREP_IMAGE}") || exit 1
+    BINDS=(-B /gpfs:/gpfs)       # the map names files outside the BIDS root
+    while read -r spec; do BINDS+=(-B "${spec}"); done <<< "${SPECS}"
+    ARGS+=(--gnc-map "${GNC_MAP}")
+fi
+[ -n "${FPREP_TREE:-}" ] && ARGS+=(--fmriprep-dir "${FPREP_TREE}")
+[ -n "${INPUT_TREE:-}" ] && ARGS+=(--nordic-dir "${INPUT_TREE}")
+
 singularity exec \
+    "${BINDS[@]}" \
     -B "${BIDS_DIR}:${BIDS_DIR}" \
     -B "${REPO_ROOT}:${REPO_ROOT}" \
     -B "${WORK_DIR}:${WORK_DIR}" \
@@ -68,7 +92,8 @@ singularity exec \
         --subject "${FPREP_SUBJECT}" \
         --session "${FPREP_SESSION}" \
         --bids-dir "${BIDS_DIR}" \
-        --work-dir "${WORK_DIR}"
+        --work-dir "${WORK_DIR}" \
+        "${ARGS[@]}"
 
 EXIT_STATUS=$?
 

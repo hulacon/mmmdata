@@ -17,6 +17,7 @@ from neuroimaging.constants import (
     MixedLocalizerDesignError,
     check_single_design,
 )
+from neuroimaging.fmriprep_names import CATALOG_ENTITIES
 from neuroimaging.io import FmriprepRun
 from neuroimaging.qc_dashboard import (
     _build_run_key,
@@ -91,6 +92,16 @@ def _pick(rows: list[dict], what: str, key: tuple, **want: Any) -> Optional[dict
             f"the catalog has {len(hits)} {what} files for {key}: {names}. An "
             "entity runs() does not key on (acq, dir, echo, ...) distinguishes "
             "them; select the file by that entity in a catalog query instead")
+    return hits[0] if hits else None
+
+
+def _pick_native(rows: list[dict], role: str, what: str, key: tuple) -> Optional[dict]:
+    """The run's native-grid mask or boldref, under either fMRIPrep version's name."""
+    hits = [r for want in CATALOG_ENTITIES[role]
+            if (r := _pick(rows, what, key, suffix=role, ext=".nii.gz", res=None, hemi=None, **want))]
+    if len(hits) > 1:
+        names = ", ".join(Path(r["path"]).name for r in hits)
+        raise ValueError(f"the catalog has {len(hits)} {what} files for {key}, from two fMRIPrep versions: {names}")
     return hits[0] if hits else None
 
 
@@ -208,12 +219,12 @@ def runs(
         sp = dict(space=cat_space, res=cat_res, hemi=None)
         bold = _pick(d, "preproc BOLD", key, desc="preproc", suffix="bold",
                      ext=".nii.gz", **sp)
-        mask = _pick(d, "brain mask", key, desc="brain", suffix="mask",
-                     ext=".nii.gz", **sp)
         if cat_space is None:  # native: the coregistered reference
-            boldref = _pick(d, "boldref", key, desc="coreg", suffix="boldref",
-                            ext=".nii.gz", **sp)
+            mask = _pick_native(d, "mask", "brain mask", key)
+            boldref = _pick_native(d, "boldref", "boldref", key)
         else:
+            mask = _pick(d, "brain mask", key, desc="brain", suffix="mask",
+                         ext=".nii.gz", **sp)
             boldref = _pick(d, "boldref", key, desc=None, suffix="boldref",
                             ext=".nii.gz", **sp)
         conf_json = _pick(d, "confounds JSON", key, desc="confounds",

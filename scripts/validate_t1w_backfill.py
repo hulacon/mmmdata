@@ -12,7 +12,7 @@ Four checks on one session, each printed and written to a JSON record:
                the tree's (decides whether production can write in place).
 4. maps      — a GLM z-map fitted on the fMRIPrep T1w-space BOLD vs the same
                model fitted in native ``func`` space and carried into the T1w
-               grid with the stored ``from-boldref_to-T1w`` affine: Pearson r
+               grid with the stored boldref -> T1w transform(s): Pearson r
                inside the T1w brain mask and Dice at |z| > 3.1. This is the
                cost of the after-the-fact resample the backfill replaces.
 
@@ -33,6 +33,12 @@ from pathlib import Path
 
 import nibabel as nib
 import numpy as np
+
+_SRC = Path(__file__).resolve().parents[1] / "src" / "python"
+if str(_SRC) not in sys.path:  # idempotent: tests may import this module repeatedly
+    sys.path.insert(0, str(_SRC))
+
+from neuroimaging.fmriprep_names import run_to_t1w  # noqa: E402
 
 
 def _md5(p: Path) -> str:
@@ -111,8 +117,9 @@ def check_maps(tree: Path, backfill: Path, glm_dir: Path, sub: str, ses: str, ta
     z_t1w = nib.load(d / f"sub-{sub}_ses-{ses}_task-{task}_space-T1w_contrast-{contrast}_stat-z_statmap.nii.gz")
     z_func = nib.load(d / f"sub-{sub}_ses-{ses}_task-{task}_space-func_contrast-{contrast}_stat-z_statmap.nii.gz")
     func = tree / f"sub-{sub}" / f"ses-{ses}" / "func"
-    xfm_path = sorted(func.glob(f"sub-{sub}_ses-{ses}_task-{task}_run-01_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt"))[0]
-    xfm = nt.linear.load(xfm_path, fmt="itk")
+    xfm_files = run_to_t1w(func, f"sub-{sub}_ses-{ses}_task-{task}_run-01").files
+    # nitransforms chains start at the reference (T1w), so the file nearest T1w goes first
+    xfm = nt.manip.TransformChain([nt.linear.load(f, fmt="itk") for f in reversed(xfm_files)]).asaffine()
     from nitransforms.resampling import apply as nt_apply
     carried = nt_apply(xfm, z_func, reference=z_t1w, order=3)
     mask_path = sorted((backfill / f"sub-{sub}" / f"ses-{ses}" / "func").glob(f"sub-{sub}_ses-{ses}_task-{task}_run-01_space-T1w_desc-brain_mask.nii.gz"))[0]
@@ -123,7 +130,7 @@ def check_maps(tree: Path, backfill: Path, glm_dir: Path, sub: str, ses: str, ta
     r = float(np.corrcoef(a, b)[0, 1])
     ta, tb = np.abs(a) > z_thr, np.abs(b) > z_thr
     dice = float(2 * (ta & tb).sum() / max(ta.sum() + tb.sum(), 1))
-    out = {"contrast": contrast, "xfm": xfm_path.name, "n_vox": int(good.sum()), "pearson_r": round(r, 4),
+    out = {"contrast": contrast, "xfm": " + ".join(f.name for f in xfm_files), "n_vox": int(good.sum()), "pearson_r": round(r, 4),
            "z_threshold": z_thr, "n_supra_fmriprep_T1w": int(ta.sum()), "n_supra_carried_func": int(tb.sum()), "dice": round(dice, 4)}
     carried_path = d / f"sub-{sub}_ses-{ses}_task-{task}_space-T1w_contrast-{contrast}_stat-z_desc-carriedFromFunc_statmap.nii.gz"
     carried.to_filename(carried_path)

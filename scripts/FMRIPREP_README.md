@@ -146,6 +146,10 @@ derivatives/fmriprep/
 └── work/                                              # Temp files (can be deleted)
 ```
 
+fMRIPrep 26 renamed the native-space references, masks and transforms, and can split the
+coregistration in two. Code finds them through `neuroimaging.fmriprep_names`, which lists both
+name sets; do not spell these names in a reader.
+
 ## Reusing FreeSurfer Output
 
 FreeSurfer recon-all takes 6-8 hours per subject. If you have existing output (e.g., from a prior fMRIPrep run), you can reuse it:

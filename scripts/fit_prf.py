@@ -785,7 +785,9 @@ def self_test(aperture_dir):
 # ---------------------------------------------------------------------------
 
 def _func_dir(subject, session):
-    return DERIV_ROOT / "fmriprep" / f"sub-{subject}" / f"ses-{session}" / "func"
+    from neuroimaging.constants import DEFAULT_VARIANT  # here, not above: --self-test runs off-tree
+
+    return DERIV_ROOT / DEFAULT_VARIANT / f"sub-{subject}" / f"ses-{session}" / "func"
 
 
 def _stem(subject, session, run):
@@ -798,8 +800,11 @@ def bold_path(subject, session, run, space=None):
 
 
 def mask_path(subject, session, run, space=None):
-    sp = f"_space-{space}" if space else ""
-    return _func_dir(subject, session) / f"{_stem(subject, session, run)}{sp}_desc-brain_mask.nii.gz"
+    if not space:       # the native name depends on the fMRIPrep version
+        from neuroimaging.fmriprep_names import find
+
+        return find(_func_dir(subject, session), _stem(subject, session, run), "mask")
+    return _func_dir(subject, session) / f"{_stem(subject, session, run)}_space-{space}_desc-brain_mask.nii.gz"
 
 
 def confounds_path(subject, session, run):

@@ -101,7 +101,8 @@ def _arm_tree_world(tmp_path, stage0_mean="1.0000"):
     anat, func = prod / "sub-99" / "anat", prod / "sub-99" / "ses-04" / "func"
     for d in (anat, func, prod / "sub-99" / "figures"):
         d.mkdir(parents=True)
-    (prod / "dataset_description.json").write_text("{}")
+    (prod / "dataset_description.json").write_text(
+        '{"GeneratedBy": [{"Name": "fMRIPrep", "Version": "25.2.5"}]}')
     mask = np.zeros((8, 8, 8), np.uint8)
     mask[2:6, 2:6, 2:6] = 1
     nib.save(nib.Nifti1Image(mask, np.eye(4)), str(anat / "sub-99_desc-brain_mask.nii.gz"))
