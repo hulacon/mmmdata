@@ -51,6 +51,7 @@ import pandas as pd
 
 from . import data_quality_alignment as dqa
 from . import data_quality_voxelmaps as dqv
+from . import fmriprep_names
 from .io import FmriprepRun
 
 SCHEMA_VERSION = "1.0"
@@ -268,8 +269,8 @@ def cell_paths(out_root: Path, subject: str) -> dict[str, Path]:
             "check": d / "check"}
 
 
-#: fMRIPrep's per-run boldref->T1w transform, the one file an arm tree replaces.
-COREG_SUFFIX = "_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt"
+#: fMRIPrep's per-run boldref->T1w transform, the one file an arm tree replaces (trees before fMRIPrep 26).
+COREG_SUFFIX = "_" + fmriprep_names.SUFFIXES["coreg_xfm"][0]
 #: Production files that stay out of an arm tree (reports; FreeSurfer is passed with --fs-subjects-dir).
 ARM_TREE_SKIP = ("figures", "log", "logs", "sourcedata")
 #: Largest |arm-tree displacement - stage 0 displacement| accepted, mm (the stage 0 table has 4 decimals).
@@ -285,9 +286,13 @@ def build_arm_tree(fmriprep_tree: Path, stage0_root: Path, subject: str, arm: st
     fMRIPrep given this tree with ``--derivatives`` reuses every fit and resamples once with the arm's
     placement. Each written xfm's displacement from A over the T1w brain mask must reproduce the stage 0
     table's, or this raises. Returns one row per replaced (or, for A, matched) run.
+
+    A production tree from fMRIPrep 26 on is refused: the resampling would be stock fMRIPrep on raw BOLD,
+    without the gradient-nonlinearity warp that the tree's transforms assume.
     """
     import nibabel as nib
 
+    fmriprep_names.refuse_raw_bold(fmriprep_tree, "an alignment-arm tree")
     if arm not in ("A", "B"):
         raise ValueError(f"arm must be A (control) or B; got {arm!r}")
     fmriprep_tree, out_tree = Path(fmriprep_tree), Path(out_tree)
@@ -325,8 +330,9 @@ def build_arm_tree(fmriprep_tree: Path, stage0_root: Path, subject: str, arm: st
     T_B = bbreg_t1w_map(paths["xfm"] / "B_bbreg" / "bbreg_itk.txt", anat["fsnative_to_t1w"]) if arm == "B" else None
     rows = []
     for s in sessions:
-        for coreg in sorted((sub_dst / f"ses-{s}" / "func").glob(f"sub-{subject}_ses-{s}_*{COREG_SUFFIX}")):
-            prefix = coreg.name[: -len(COREG_SUFFIX)]
+        func = sub_dst / f"ses-{s}" / "func"
+        for prefix in fmriprep_names.run_prefixes(func, "coreg_xfm"):
+            coreg = fmriprep_names.find(func, prefix, "coreg_xfm")
             ent = dict(kv.split("-", 1) for kv in prefix.split("_"))
             if ent["task"] not in tasks:
                 continue

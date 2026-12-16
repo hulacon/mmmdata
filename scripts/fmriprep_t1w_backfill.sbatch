@@ -60,7 +60,8 @@ export REPO_ROOT="/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata"
 source "${REPO_ROOT}/.venv/bin/activate"
 source "${REPO_ROOT}/scripts/load_config.sh"
 
-FMRIPREP_TREE="${OUTPUT_DIR}/fmriprep"                 # the campaign tree (read)
+export PYTHONPATH="${REPO_ROOT}/src/python${PYTHONPATH:+:${PYTHONPATH}}"
+FMRIPREP_TREE="${OUTPUT_DIR}/$(python -c 'from neuroimaging.constants import DEFAULT_VARIANT as v; print(v)')"  # read
 FS_SUBJECTS_DIR="${FMRIPREP_TREE}/sourcedata/freesurfer"
 DERIV_TREE="${DERIV_TREE:-$FMRIPREP_TREE}"               # precomputed derivatives (read)
 CONTAINER="${SINGULARITY_DIR}/fmriprep-25.2.5.sif"
@@ -76,6 +77,8 @@ export SINGULARITY_TMPDIR="$WORK_DIR/tmp"
 mkdir -p "$WORK_DIR" "$SINGULARITYENV_TEMPLATEFLOW_HOME" "$SINGULARITY_TMPDIR" "$OUT_ROOT"
 
 # Same per-session filter duckbrain writes: func-side suffixes only, anat unfiltered.
+# One session only: see fmriprep_session_refit.sbatch on lists in the "sbref" filter.
+[[ "$SESSION" =~ ^[A-Za-z0-9]+$ ]] || { echo "ERROR: SESSION must be one bare label, got '$SESSION'"; exit 2; }
 FILTER="$WORK_DIR/bids_filter.json"
 BOLD_TASK_FILTER=""
 [ -n "${BOLD_TASK:-}" ] && BOLD_TASK_FILTER=", \"task\": \"${BOLD_TASK}\""
@@ -91,6 +94,9 @@ for p in "$CONTAINER" "$FS_LICENSE" "$DERIV_TREE/dataset_description.json" \
          "$FS_SUBJECTS_DIR/sub-${SUBJECT}/scripts/recon-all.done"; do
     [ -e "$p" ] || { echo "ERROR: missing $p"; exit 2; }
 done
+
+# Stock fMRIPrep resamples the raw BOLD here, with no gradient-nonlinearity warp.
+python -m neuroimaging.fmriprep_names refuse-raw-bold "$DERIV_TREE" "fmriprep_t1w_backfill.sbatch" || exit 2
 
 ATTEMPT_STAMP="$WORK_DIR/.attempt"; touch "$ATTEMPT_STAMP"
 

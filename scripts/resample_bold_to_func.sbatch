@@ -26,6 +26,14 @@
 #   for ses in $(seq -f "ses-%02g" 1 30); do
 #     sbatch --export=ALL,FPREP_SUBJECT=sub-03,FPREP_SESSION=$ses resample_bold_to_func.sbatch
 #   done
+#
+# A tree from fMRIPrep 26 on needs the gradient-nonlinearity warp. For one, also
+# export:
+#   FPREP_TREE      the tree, relative to the BIDS root
+#   INPUT_TREE      the dataset fMRIPrep read, relative to the BIDS root (sidecars)
+#   GNC_MAP         the JSON that run had as FMRIPREP_GNC_MAP
+#   GNC_BINDS       the binds.txt of scripts/gnc/patch_fmriprep.sh
+#   FMRIPREP_IMAGE  the container those binds were made for
 #==============================================================================
 
 if [ -z "${FPREP_SUBJECT}" ] || [ -z "${FPREP_SESSION}" ]; then
@@ -50,7 +58,7 @@ echo ""
 export REPO_ROOT="/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata"
 source "${REPO_ROOT}/scripts/load_config.sh"
 
-FMRIPREP_IMAGE="${SINGULARITY_DIR}/fmriprep-24.1.1.simg"
+FMRIPREP_IMAGE="${FMRIPREP_IMAGE:-${SINGULARITY_DIR}/fmriprep-24.1.1.simg}"
 if [ ! -f "${FMRIPREP_IMAGE}" ]; then
     echo "ERROR: fMRIPrep container not found: ${FMRIPREP_IMAGE}"
     exit 1
@@ -59,7 +67,18 @@ fi
 WORK_DIR="${REPO_ROOT}/work_resample_func/${FPREP_SUBJECT}_${FPREP_SESSION}_${SLURM_JOB_ID}"
 mkdir -p "${WORK_DIR}"
 
+BINDS=() ARGS=()
+if [ -n "${GNC_MAP:-}" ]; then
+    [ -f "${GNC_BINDS:-}" ] || { echo "ERROR: GNC_MAP needs GNC_BINDS (scripts/gnc/patch_fmriprep.sh)"; exit 1; }
+    mapfile -t BINDS < "${GNC_BINDS}"
+    BINDS+=(-B /gpfs:/gpfs)      # the map names files outside the BIDS root
+    ARGS+=(--gnc-map "${GNC_MAP}")
+fi
+[ -n "${FPREP_TREE:-}" ] && ARGS+=(--fmriprep-dir "${FPREP_TREE}")
+[ -n "${INPUT_TREE:-}" ] && ARGS+=(--nordic-dir "${INPUT_TREE}")
+
 singularity exec \
+    "${BINDS[@]}" \
     -B "${BIDS_DIR}:${BIDS_DIR}" \
     -B "${REPO_ROOT}:${REPO_ROOT}" \
     -B "${WORK_DIR}:${WORK_DIR}" \
@@ -68,7 +87,8 @@ singularity exec \
         --subject "${FPREP_SUBJECT}" \
         --session "${FPREP_SESSION}" \
         --bids-dir "${BIDS_DIR}" \
-        --work-dir "${WORK_DIR}"
+        --work-dir "${WORK_DIR}" \
+        "${ARGS[@]}"
 
 EXIT_STATUS=$?
 

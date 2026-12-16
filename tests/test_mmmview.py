@@ -274,6 +274,14 @@ class TestResolveUnderlay:
         assert plan.inputs["underlay"].name == (
             "sub-07_ses-04_task-floc_desc-coreg_boldref.nii.gz")
 
+    def test_spaceless_map_gets_the_fmriprep_26_boldref(self, roots, tmp_path):
+        func = roots.deriv / DEFAULT_VARIANT / "sub-07" / "ses-05" / "func"
+        for name in ("space-run_boldref", "space-orig_desc-hmc_boldref", "space-T1w_boldref"):
+            touch(func / f"sub-07_ses-05_task-floc_{name}.nii.gz")
+        p = touch(tmp_path / "x" / "sub-07_ses-05_task-floc_stat-z_statmap.nii.gz")
+        plan = self._plan(roots, p)
+        assert plan.inputs["underlay"].name == "sub-07_ses-05_task-floc_space-run_boldref.nii.gz"
+
     def test_spaceless_map_with_run_prefers_run_boldref(self, roots, tmp_path):
         p = touch(tmp_path / "x" / "sub-07_ses-04_task-motor_run-02_stat-t_statmap.nii.gz")
         plan = self._plan(roots, p)
@@ -2596,12 +2604,13 @@ class TestHardLinkedOutputs:
             assert (share / n).read_text() == "old"
 
 
-def test_catalog_underlay_resolves_against_the_configured_root(tmp_path):
+@pytest.mark.parametrize("name, desc, space", [("desc-coreg", "coreg", None), ("space-run", None, "run")])
+def test_catalog_underlay_resolves_against_the_configured_root(tmp_path, name, desc, space):
     """On a copy, the catalog's absolute `root` column names the tree it was
     swept from; the underlay must come from the copy, via the relative path."""
     duckdb = pytest.importorskip("duckdb")
     bids = tmp_path / "copy"
-    rel = "sub-01/ses-01/func/sub-01_ses-01_task-memory_desc-coreg_boldref.nii.gz"
+    rel = f"sub-01/ses-01/func/sub-01_ses-01_task-memory_{name}_boldref.nii.gz"
     f = bids / FMRIPREP / rel
     f.parent.mkdir(parents=True)
     f.write_bytes(b"")
@@ -2611,8 +2620,8 @@ def test_catalog_underlay_resolves_against_the_configured_root(tmp_path):
     con.execute("CREATE TABLE files (sub VARCHAR, ses VARCHAR, task VARCHAR, "
                 "\"desc\" VARCHAR, suffix VARCHAR, ext VARCHAR, space VARCHAR, "
                 "res VARCHAR, root VARCHAR, dataset_relpath VARCHAR, path VARCHAR)")
-    con.execute("INSERT INTO files VALUES ('01', '01', 'memory', 'coreg', 'boldref', "
-                "'.nii.gz', NULL, NULL, ?, ?, ?)", [f"/cluster/mmmdata/{FMRIPREP}", FMRIPREP, rel])
+    con.execute("INSERT INTO files VALUES ('01', '01', 'memory', ?, 'boldref', "
+                "'.nii.gz', ?, NULL, ?, ?, ?)", [desc, space, f"/cluster/mmmdata/{FMRIPREP}", FMRIPREP, rel])
     con.close()
     roots = Roots(bids / "derivatives", bids, None, db)
     got = mmmview._catalog_underlay({"sub": "01", "ses": "01", "task": "memory"}, roots)

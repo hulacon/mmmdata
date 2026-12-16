@@ -45,7 +45,8 @@ export REPO_ROOT="/gpfs/projects/hulacon/shared/mmmdata/code/mmmdata"
 source "${REPO_ROOT}/.venv/bin/activate"
 source "${REPO_ROOT}/scripts/load_config.sh"
 
-FMRIPREP_TREE="${OUTPUT_DIR}/fmriprep"                 # the campaign tree (read)
+export PYTHONPATH="${REPO_ROOT}/src/python${PYTHONPATH:+:${PYTHONPATH}}"
+FMRIPREP_TREE="${OUTPUT_DIR}/$(python -c 'from neuroimaging.constants import DEFAULT_VARIANT as v; print(v)')"  # read
 FS_SUBJECTS_DIR="${FMRIPREP_TREE}/sourcedata/freesurfer"
 CONTAINER="${SINGULARITY_DIR}/fmriprep-25.2.5.sif"
 FS_LICENSE="${CODE_ROOT}/../fs_license.txt"
@@ -64,14 +65,27 @@ for p in "$CONTAINER" "$FS_LICENSE" "$FMRIPREP_TREE/dataset_description.json" \
     [ -e "$p" ] || { echo "ERROR: missing $p"; exit 2; }
 done
 
+# Stock fMRIPrep fits and resamples the raw BOLD here, with no gradient-
+# nonlinearity warp, so its output cannot join a tree that was made with one.
+python -m neuroimaging.fmriprep_names refuse-raw-bold "$FMRIPREP_TREE" "fmriprep_session_refit.sbatch" || exit 2
+
 # Anat-only derivatives view (see header). Symlinks resolve inside the
 # container because the BIDS root, which holds the tree, is bound at its path.
+# Linked file by file: a tree can hold both hemi-?_curv and
+# hemi-?_desc-preproc_curv (and inflated twins), which fMRIPrep 26 refuses as
+# two matches for one surface. The plain forms are kept.
 ANAT_VIEW="$WORK_DIR/anat_view"
-rm -rf "$ANAT_VIEW"; mkdir -p "$ANAT_VIEW/sub-${SUBJECT}"
+rm -rf "$ANAT_VIEW"; mkdir -p "$ANAT_VIEW/sub-${SUBJECT}/anat"
 ln -s "$FMRIPREP_TREE/dataset_description.json" "$ANAT_VIEW/dataset_description.json"
-ln -s "$FMRIPREP_TREE/sub-${SUBJECT}/anat" "$ANAT_VIEW/sub-${SUBJECT}/anat"
+for f in "$FMRIPREP_TREE/sub-${SUBJECT}/anat/"*; do
+  case "$(basename "$f")" in *_hemi-?_desc-preproc_*) continue ;; esac
+  ln -s "$f" "$ANAT_VIEW/sub-${SUBJECT}/anat/"
+done
 
 # Same per-session filter duckbrain writes: func-side suffixes only, anat unfiltered.
+# One session only. fMRIPrep writes the "sbref" filter over each BOLD run's own
+# entities, so a list of sessions there gives every run the sbrefs of all of them.
+[[ "$SESSION" =~ ^[A-Za-z0-9]+$ ]] || { echo "ERROR: SESSION must be one bare label, got '$SESSION'"; exit 2; }
 FILTER="$WORK_DIR/bids_filter.json"
 cat > "$FILTER" <<JSON
 {

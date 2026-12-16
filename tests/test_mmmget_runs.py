@@ -68,6 +68,28 @@ class TestFromCatalog:
         assert r.bold.name == "sub-01_ses-01_task-memory_run-01_desc-preproc_bold.nii.gz"
         assert r.boldref.name.endswith("_desc-coreg_boldref.nii.gz")
 
+    def test_native_space_under_fmriprep_26_names(self, bids):
+        """26 names the native mask and boldref ``space-run``; the BOLD stays unspaced."""
+        rows = [r for r in func_rows("01", "03", "memory", 1) if r["desc"] != "coreg"]
+        base = {**rows[0], "space": "run", "ext": ".nii.gz"}
+        stem = "sub-01/ses-03/func/sub-01_ses-03_task-memory_run-01_space-run"
+        new = [{**base, "desc": None, "suffix": "boldref", "path": f"{stem}_boldref.nii.gz"},
+               {**base, "desc": "brain", "suffix": "mask", "path": f"{stem}_desc-brain_mask.nii.gz"}]
+        add_rows(bids / "inventory" / "catalog.duckdb", rows + new)
+        (r,) = mmmget.runs(subject="01", session="03", space="func")
+        assert r.bold.name == "sub-01_ses-03_task-memory_run-01_desc-preproc_bold.nii.gz"
+        assert r.boldref.name.endswith("_space-run_boldref.nii.gz")
+        assert r.mask.name.endswith("_space-run_desc-brain_mask.nii.gz")
+        (r,) = mmmget.runs(subject="01", session="03")
+        assert "_res-2_" in r.mask.name and "_res-2_" in r.boldref.name
+
+    def test_one_run_under_both_names_is_an_error(self, bids):
+        row = {**func_rows("01", "01", "memory", 1)[0], "space": "run", "desc": None, "suffix": "boldref",
+               "ext": ".nii.gz", "path": "sub-01/ses-01/func/sub-01_ses-01_task-memory_run-01_space-run_boldref.nii.gz"}
+        add_rows(bids / "inventory" / "catalog.duckdb", [row])
+        with pytest.raises(ValueError, match="two fMRIPrep versions"):
+            mmmget.runs(subject="01", task="memory", run=1, space="func")
+
     def test_is_an_fmriprep_run_with_run_key(self, bids):
         (r,) = mmmget.runs(subject="01", task="memory", run="run-01")
         assert isinstance(r, FmriprepRun)

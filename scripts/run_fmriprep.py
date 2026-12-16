@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / 'src' / 'python'))
 
 from core.config import load_config
+from neuroimaging.fmriprep_names import refuse_raw_bold
 
 DEFAULT_OUTPUT_SPACES = ['MNI152NLin2009cAsym:res-2', 'fsaverage6', 'func']
 DEFAULT_FMRIPREP_VERSION = '25.2.5'
@@ -101,9 +102,20 @@ def run_fmriprep(
     derivatives : str or Path, optional
         Path to pre-computed derivatives (e.g., fmriprep anat output).
         Passed to fMRIPrep's --derivatives flag to skip reprocessing.
+
+    Raises
+    ------
+    RuntimeError
+        If BOLD would be processed into, or with the derivatives of, a tree
+        made with the gradient-nonlinearity warp: the container used here is
+        stock fMRIPrep, which cannot apply it.
     """
     bids_dir = Path(bids_dir)
     output_dir = Path(output_dir)
+    if not anat_only:
+        for tree in (output_dir, derivatives):
+            if tree and (Path(tree) / 'dataset_description.json').exists():
+                refuse_raw_bold(tree, 'run_fmriprep.py')
     if work_dir is None:
         work_dir = output_dir / 'work'
     else:

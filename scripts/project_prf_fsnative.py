@@ -16,12 +16,13 @@ TWO FIT UNITS, matching `fit_prf.py`, and the chain differs by one step:
 
   UNPOOLED (the evidence)     derivatives/prf_unpooled/sub-XX/ses-0Y/, func
       ... as above, then additionally
-        -> native func (boldref) RAS via fMRIPrep from-boldref_to-T1w ITK xfm
+        -> native func (boldref) RAS via fMRIPrep's boldref -> T1w ITK xfm(s)
         -> func voxel ijk            via the parameter volume's affine
 
 The extra hop exists only because the per-session maps live in native func
 space. It is also the only SESSION-specific transform in the chain
-(`from-boldref_to-T1w` is written per run), which is why the pooled unit —
+(it is written per run; through a BOLD template it is two files, see
+neuroimaging/fmriprep_names.py), which is why the pooled unit —
 whose every transform is subject-level — needs nothing session-shaped here.
 
 The ITK affines are used in the direction they map POINTS: an fMRIPrep
@@ -77,6 +78,9 @@ _REPO_ROOT = _SCRIPT_DIR.parent
 if str(_REPO_ROOT / "src" / "python") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src" / "python"))
 
+from neuroimaging import fmriprep_names  # noqa: E402
+from neuroimaging.constants import DEFAULT_VARIANT  # noqa: E402
+
 try:
     from core.config import load_config
     _config = load_config(config_dir=_REPO_ROOT / "config")
@@ -103,7 +107,7 @@ def fsnative_xfm(subject):
     under sub-XX/ses-*/anat/ with a ses- entity in the name. Accept either,
     refuse ambiguity.
     """
-    fp = DERIV_ROOT / "fmriprep" / f"sub-{subject}"
+    fp = DERIV_ROOT / DEFAULT_VARIANT / f"sub-{subject}"
     hits = sorted(fp.glob("anat/*from-T1w_to-fsnative_mode-image_xfm.txt"))
     hits += sorted(fp.glob("ses-*/anat/*from-T1w_to-fsnative_mode-image_xfm.txt"))
     if not hits:
@@ -115,15 +119,14 @@ def fsnative_xfm(subject):
 
 
 def coreg_xfm(subject, session):
-    """Per-session boldref->T1w coreg affine (one serves all runs: within a
+    """Per-session boldref->T1w coregistration (one serves all runs: within a
     session the three pRF runs share the native grid exactly — measured, see
     fit_prf.py)."""
-    p = (DERIV_ROOT / "fmriprep" / f"sub-{subject}" / f"ses-{session}" / "func"
-         / f"sub-{subject}_ses-{session}_task-prf_run-01"
-           "_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt")
-    if not p.exists():
-        sys.exit(f"ERROR: no coreg xfm at {p}")
-    return p
+    func = DERIV_ROOT / DEFAULT_VARIANT / f"sub-{subject}" / f"ses-{session}" / "func"
+    try:
+        return fmriprep_names.run_to_t1w(func, f"sub-{subject}_ses-{session}_task-prf_run-01")
+    except (FileNotFoundError, fmriprep_names.AmbiguousOutput) as exc:
+        sys.exit(f"ERROR: no coreg xfm: {exc}")
 
 
 def reference_mask(unit):
@@ -134,16 +137,18 @@ def reference_mask(unit):
     which the volume sidecar records rather than this script guessing.
     """
     if unit["space"] == "func":
-        p = (DERIV_ROOT / "fmriprep" / f"sub-{unit['subject']}" / f"ses-{unit['session']}"
-             / "func" / f"sub-{unit['subject']}_ses-{unit['session']}"
-                        "_task-prf_run-01_desc-brain_mask.nii.gz")
+        func = DERIV_ROOT / DEFAULT_VARIANT / f"sub-{unit['subject']}" / f"ses-{unit['session']}" / "func"
+        try:
+            p = fmriprep_names.find(func, f"sub-{unit['subject']}_ses-{unit['session']}_task-prf_run-01", "mask")
+        except (FileNotFoundError, fmriprep_names.AmbiguousOutput) as exc:
+            sys.exit(f"ERROR: no reference brain mask: {exc}")
     else:
         ref = unit_sidecar(unit, "prf").get("GridReference")
         if not ref:
             sys.exit(f"ERROR: {unit['label']} sidecar has no GridReference; "
                      "it was written by an older fit_prf.py and cannot be projected.")
         ses, run = ref.split("_")            # e.g. "ses-03_run-01"
-        p = (DERIV_ROOT / "fmriprep" / f"sub-{unit['subject']}" / ses / "func"
+        p = (DERIV_ROOT / DEFAULT_VARIANT / f"sub-{unit['subject']}" / ses / "func"
              / f"sub-{unit['subject']}_{ses}_task-prf_{run}"
                f"_space-{unit['space']}_desc-brain_mask.nii.gz")
     if not p.exists():
@@ -152,7 +157,7 @@ def reference_mask(unit):
 
 
 def freesurfer_dir(subject):
-    d = DERIV_ROOT / "fmriprep" / "sourcedata" / "freesurfer" / f"sub-{subject}"
+    d = DERIV_ROOT / DEFAULT_VARIANT / "sourcedata" / "freesurfer" / f"sub-{subject}"
     if not d.is_dir():
         sys.exit(f"ERROR: no FreeSurfer subject dir at {d}")
     return d
@@ -240,14 +245,15 @@ def vertex_voxel_coords(unit, fs_hemi):
     flat = coords.reshape(-1, 3)
 
     flat = apply_affine(tkr_to_scanner(fs_dir), flat)          # tkr -> fsnative RAS
-    # from-T1w_to-fsnative maps points fsnative -> T1w; from-boldref_to-T1w
-    # maps points T1w -> boldref (the image-resampling direction, reversed).
+    # from-T1w_to-fsnative maps points fsnative -> T1w; the boldref -> T1w
+    # files map points T1w -> boldref (the image-resampling direction,
+    # reversed), so the one nearest T1w goes first.
     flat = nt.linear.load(str(fsnative_xfm(subject)), fmt="itk").map(flat)
     if unit["space"] == "func":
         # Only the native-space maps need the extra hop out of T1w, and it is
         # the one transform in this chain that is session-specific.
-        flat = nt.linear.load(str(coreg_xfm(subject, unit["session"])),
-                              fmt="itk").map(flat)
+        for f in reversed(coreg_xfm(subject, unit["session"]).files):
+            flat = nt.linear.load(str(f), fmt="itk").map(flat)
 
     ref = nib.load(str(param_volume(unit, "R2", "prf")))
     ijk = apply_affine(np.linalg.inv(ref.affine), flat)

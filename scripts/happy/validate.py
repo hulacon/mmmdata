@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Callable
 
@@ -74,6 +75,12 @@ import nibabel as nib
 import numpy as np
 import pandas as pd
 from scipy import signal
+
+_SRC = Path(__file__).resolve().parents[2] / "src" / "python"
+if str(_SRC) not in sys.path:  # idempotent: tests may import this module repeatedly
+    sys.path.insert(0, str(_SRC))
+
+from neuroimaging.fmriprep_names import find as find_fmriprep  # noqa: E402
 
 WORK_FS = 50.0           # common rate for filtering and peak detection (Hz)
 BAND = (0.6, 3.0)        # cardiac band (Hz): 36-180 bpm
@@ -306,7 +313,7 @@ def score_run(bids: Path, rel: str, happy_dir: Path, ref_dir: Path | None, colum
         row.update(bold_variance(
             bold, slice_times, tr, phases,
             func / f"{base}_desc-confounds_timeseries.tsv",
-            func / f"{base}_desc-brain_mask.nii.gz",
+            find_fmriprep(func, base, "mask"),
         ))
     return row
 

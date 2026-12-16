@@ -44,7 +44,7 @@ _REPO_ROOT = _SCRIPT_DIR.parent
 if str(_REPO_ROOT / "src" / "python") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src" / "python"))
 
-from neuroimaging import viewer  # noqa: E402
+from neuroimaging import fmriprep_names, viewer  # noqa: E402
 from neuroimaging.constants import DEFAULT_VARIANT  # noqa: E402
 
 ARTIFACT_CAP_MB = 16.0
@@ -209,8 +209,7 @@ def _prf_unit(root, subject, session):
     else:
         d = root / "prf_unpooled" / f"sub-{subject}" / f"ses-{session}"
         base = f"sub-{subject}_ses-{session}_task-prf"
-        underlay = (root / DEFAULT_VARIANT / f"sub-{subject}" / f"ses-{session}"
-                    / "func" / f"{base}_run-01_desc-coreg_boldref.nii.gz")
+        underlay = None     # the run's boldref; only the volume mode looks for it
         label = f"sub-{subject} ses-{session}"
         space = "func"
     if not d.is_dir():
@@ -228,6 +227,12 @@ def _p99(values):
 
 def _prf_volume(args, root, out_dir):
     prf, base, space, underlay, label = _prf_unit(root, args.subject, args.session)
+    if underlay is None:
+        func = root / DEFAULT_VARIANT / f"sub-{args.subject}" / f"ses-{args.session}" / "func"
+        try:
+            underlay = fmriprep_names.find(func, f"{base}_run-01", "boldref")
+        except (FileNotFoundError, fmriprep_names.AmbiguousOutput) as exc:
+            sys.exit(f"ERROR: no underlay: {exc}")
     if not underlay.exists():
         sys.exit(f"ERROR: no underlay at {underlay}")
     variants = _variant_list(args, prf, f"{base}_space-{space}_desc-R2_",

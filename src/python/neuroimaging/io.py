@@ -31,6 +31,7 @@ from typing import Any, Optional, Sequence
 import pandas as pd
 
 from .fmriprep_layout import space_part
+from .fmriprep_names import find_or_none, read_itk_affine, run_to_t1w  # noqa: F401 (read_itk_affine: re-export)
 from .constants import (
     ACOMPCOR_6,
     COSINE_PREFIX,
@@ -105,9 +106,9 @@ class FmriprepRun:
         Brain mask in the same space as BOLD.
     boldref : Path | None
         BOLD reference image in the same space. For ``NATIVE_SPACE`` this
-        is the coregistered reference (``*_desc-coreg_boldref.nii.gz``),
-        the one fMRIPrep aligned to T1w, not the pre-coregistration
-        ``desc-hmc`` one.
+        is the reference fMRIPrep aligned to T1w (``*_desc-coreg_boldref``,
+        or ``*_space-run_boldref`` from fMRIPrep 26), not the head-motion
+        one.
     confounds : Path | None
         Confounds timeseries TSV.
     confounds_json : Path | None
@@ -338,9 +339,10 @@ def _build_fmriprep_run(
     # "_space-<label>" otherwise. See fmriprep_layout.space_part.
     sp = space_part(space)
     bold = _path(f"{sp}_desc-preproc_bold.nii.gz")
-    mask = _path(f"{sp}_desc-brain_mask.nii.gz")
-    # Native has no bare boldref; the coregistered one is the T1w-aligned reference.
-    boldref = _path(f"{sp}_boldref.nii.gz") if sp else _path("_desc-coreg_boldref.nii.gz")
+    # Native names differ between fMRIPrep versions, and native has no bare boldref: the
+    # coregistered one is the T1w-aligned reference. See fmriprep_names.
+    mask = _path(f"{sp}_desc-brain_mask.nii.gz") if sp else find_or_none(func_dir, prefix, "mask")
+    boldref = _path(f"{sp}_boldref.nii.gz") if sp else find_or_none(func_dir, prefix, "boldref")
     confounds = _path("_desc-confounds_timeseries.tsv")
     confounds_json = _path("_desc-confounds_timeseries.json")
     surface_L = _path("_hemi-L_space-fsaverage6_bold.func.gii")
@@ -519,29 +521,6 @@ def load_mask(run: FmriprepRun) -> Any:
 NATIVE_POOL_TOL_VOX = 0.5
 
 
-def coreg_xfm_path(run: FmriprepRun) -> Path:
-    """fMRIPrep's ``<run>_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt``, beside the confounds."""
-    return Path(run.confounds).parent / f"{run.entity_prefix}_from-boldref_to-T1w_mode-image_desc-coreg_xfm.txt"
-
-
-def read_itk_affine(path: Path) -> tuple[Any, Any, Any]:
-    """(matrix 3x3, translation 3, center 3) of a single-transform ITK affine text file.
-
-    ITK maps a physical point x (LPS) as ``A (x - c) + c + t``.
-    """
-    import numpy as np
-
-    params = fixed = None
-    for line in Path(path).read_text().splitlines():
-        if line.startswith("Parameters:"):
-            params = np.array(line.split(":", 1)[1].split(), dtype=float)
-        elif line.startswith("FixedParameters:"):
-            fixed = np.array(line.split(":", 1)[1].split(), dtype=float)
-    if params is None or params.size != 12:
-        raise ValueError(f"{path}: expected one 3-D affine (12 parameters)")
-    return params[:9].reshape(3, 3), params[9:], (fixed if fixed is not None else np.zeros(3))
-
-
 def check_native_pool(runs: Sequence[FmriprepRun], mask: Any = None) -> float:
     """Refuse native-space (``func``) runs that do not share one anatomy.
 
@@ -549,7 +528,8 @@ def check_native_pool(runs: Sequence[FmriprepRun], mask: Any = None) -> float:
     different sessions can share a header affine (same prescription) while the
     head sits millimetres elsewhere, so the grid check in
     :func:`mask_intersection` cannot see it; what decides alignment is each
-    run's boldref-to-T1w coregistration. Two conditions, both errors:
+    run's boldref-to-T1w coregistration (composed, if it goes through a BOLD
+    template). Two conditions, both errors:
 
     - every run comes from one session (across sessions: use ``T1w``);
     - within the session, every run's coregistration maps the brain to within
@@ -575,15 +555,14 @@ def check_native_pool(runs: Sequence[FmriprepRun], mask: Any = None) -> float:
     ras = ijk @ ref.affine[:3, :3].T + ref.affine[:3, 3]
     lps = ras * np.array([-1.0, -1.0, 1.0])
 
-    def apply(xfm):
-        a, t, c = xfm
-        return (lps - c) @ a.T + c + t
+    def mapped(run: FmriprepRun):
+        return run_to_t1w(Path(run.confounds).parent, run.entity_prefix).map_lps(lps)
 
-    y0 = apply(read_itk_affine(coreg_xfm_path(runs[0])))
+    y0 = mapped(runs[0])
     tol = NATIVE_POOL_TOL_VOX * float(min(ref.header.get_zooms()[:3]))
     worst = 0.0
     for r in runs[1:]:
-        d = float(np.linalg.norm(apply(read_itk_affine(coreg_xfm_path(r))) - y0, axis=1).max())
+        d = float(np.linalg.norm(mapped(r) - y0, axis=1).max())
         worst = max(worst, d)
         if d > tol:
             raise ValueError(

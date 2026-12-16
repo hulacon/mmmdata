@@ -136,6 +136,7 @@ import numpy as np
 # path; run as a file (bin/mmmview), Python puts this directory first.
 from neuroimaging import viewer
 from neuroimaging.constants import DEFAULT_VARIANT
+from neuroimaging.fmriprep_names import SUFFIXES
 from resultsview import page as resultspage
 
 EXIT_UNPLACEABLE = 2
@@ -763,13 +764,14 @@ def find_underlay(entities, roots):
                               "its coreg boldref; pass --underlay NII")
         func = fp / f"sub-{sub}" / f"ses-{ses}" / "func"
         base = f"sub-{sub}_ses-{ses}_task-{task}"
-        cands = sorted(func.glob(f"{base}*_desc-coreg_boldref.nii.gz"))
+        pats = [f"{base}*_{s}" for s in SUFFIXES["boldref"]]
+        cands = sorted(p for pat in pats for p in func.glob(pat))
         if run:
             exact = [p for p in cands if f"_run-{run}_" in p.name]
             cands = exact or [p for p in cands if "_run-" not in p.name]
         else:
             cands = [p for p in cands if "_run-" not in p.name] or cands
-        where = f"{func}/{base}*_desc-coreg_boldref.nii.gz"
+        where = f"{func}/ ({' or '.join(pats)})"
     else:
         raise Unplaceable(f"no underlay rule for space-{space}; pass "
                           "--underlay NII")
@@ -798,8 +800,10 @@ def _catalog_underlay(entities, roots):
         space = entities.get("space")
         if space is None:
             sql = ("SELECT dataset_relpath, path FROM files WHERE sub = ? AND ses = ? "
-                   "AND task = ? AND \"desc\" = 'coreg' AND suffix = 'boldref' "
-                   "AND ext = '.nii.gz' AND space IS NULL")
+                   "AND task = ? AND suffix = 'boldref' AND ext = '.nii.gz' "
+                   # fMRIPrep 23.2-25.2, then 26.0 (neuroimaging.fmriprep_names)
+                   "AND ((\"desc\" = 'coreg' AND space IS NULL) "
+                   "OR (\"desc\" IS NULL AND space = 'run'))")
             params = [entities["sub"], entities["ses"], entities["task"]]
         else:
             sql = ("SELECT dataset_relpath, path FROM files WHERE sub = ? AND ses IS NULL "

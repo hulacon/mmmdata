@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from .constants import DEFAULT_SPACE, NATIVE_SPACE
+from .fmriprep_names import find_or_none
 
 __all__ = [
     "DEFAULT_SPACE",
@@ -120,11 +121,16 @@ def mask_path(
     space: str = DEFAULT_SPACE,
 ) -> Path:
     """Path to the brain mask (``*_desc-brain_mask.nii.gz``) matching
-    :func:`bold_path` in the same space."""
-    return func_dir(fmriprep_dir, subject, session) / (
-        f"{run_prefix(subject, session, task, run)}"
-        f"{space_part(space)}_desc-brain_mask.nii.gz"
-    )
+    :func:`bold_path` in the same space.
+
+    The native mask's name depends on the fMRIPrep version, so for
+    :data:`NATIVE_SPACE` the file on disk decides (``fmriprep_names``); with
+    none there, the 23.2-25.2 name is returned.
+    """
+    folder, prefix = func_dir(fmriprep_dir, subject, session), run_prefix(subject, session, task, run)
+    if space == NATIVE_SPACE and (hit := find_or_none(folder, prefix, "mask")):
+        return hit
+    return folder / f"{prefix}{space_part(space)}_desc-brain_mask.nii.gz"
 
 
 def confounds_path(
