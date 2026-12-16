@@ -172,6 +172,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+# every Request reads the catalog, so a nightly rebuild's lock would end a long read (core.catalog)
+os.environ.setdefault("MMMDATA_CATALOG_WAIT_S", "3600")
+
 _REPO = Path(__file__).resolve().parents[2]
 _FS = _REPO / "scripts" / "functional_space"
 for _p in (_REPO / "src" / "python", _FS, Path(__file__).resolve().parent):  # film_events, control_draws
