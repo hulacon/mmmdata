@@ -19,6 +19,9 @@ Registers:
           window, cleaned series) are read through mmmget (``film_volumes``: ``runs()``,
           ``select(trial_type="movie", buffer_s=6).windows()``, ``file()``) and must equal the
           window table's, which keeps the roles and showings and is what the key hashes.
+          A film's frames are placed on the run as mmmget places them: its onset snaps to the
+          nearest 0.5 s bin (``placed_onset``), and the register's key names the rule.
+
   tb-enc  each subject's TBencoding trials (ses-04–18) as GLMsingle TYPED betas on the same
           89,820 grayordinates, read through ``mmmget.betas(space="fsaverage6")``: fsaverage6
           cortex from the surface refit, subcortex from the MNI fit; the hippocampus has no TB
@@ -366,6 +369,32 @@ def film_rows(windows: pd.DataFrame, sub: str, cleaned: Path, films: list[str] |
     return film_volumes(alignment_rows(windows, sub, films), cleaned)
 
 
+#: The films register's frame placement, named in its key (``film_register``).
+FRAME_PLACEMENT = "film onset snapped to the nearest bin"
+
+
+def placed_onset(onset: float) -> float:
+    """The run-time bin start a film's first frame sits at: its onset's nearest ``FRAME_S`` bin.
+
+    mmmget's placement (``mmmget._tr``): a run bin belongs to the film when the film covers at
+    least half of it, so a frame lands where most of it was shown. Everything on the film's grid
+    (frames, words, cuts) moves with it. The volumes read and the responses do not depend on it.
+    """
+    w = fs_enc.FRAME_S
+    return float(np.ceil(float(onset) / w - 0.5 - 1e-9) * w)
+
+
+def placed_volume_starts(r, tr: float) -> np.ndarray:
+    """Film-time start of each of window row ``r``'s volumes, on the film's placed frame grid."""
+    return fs_enc.film_volume_starts(placed_onset(r.onset), int(r.start), int(r.n), tr)
+
+
+def placed_end(play_s: float) -> float:
+    """The end of a film's final frame: the bound on what a volume may read. The final frame is
+    usually partial, and a placed grid can end a volume's read with that frame, after ``play_s``."""
+    return float(np.ceil(float(play_s) / fs_enc.FRAME_S - 1e-9) * fs_enc.FRAME_S)
+
+
 def trim_lead(rows: pd.DataFrame, lead_s: float, delays=fs_enc.DELAYS_TR) -> pd.DataFrame:
     """Each film window without its leading volumes whose FIR reads reach film time < ``lead_s``.
 
@@ -382,7 +411,7 @@ def trim_lead(rows: pd.DataFrame, lead_s: float, delays=fs_enc.DELAYS_TR) -> pd.
     out = rows.copy()
     for i, r in zip(out.index, out.itertuples(index=False)):
         tr = float(r.repetition_time)
-        reach = fs_enc.film_volume_starts(r.onset, int(r.start), int(r.n), tr) - max(delays) * tr
+        reach = placed_volume_starts(r, tr) - max(delays) * tr
         k = int(np.searchsorted(reach, lead_s - 1e-6))
         if k >= int(r.n):
             raise RuntimeError(f"{r.stimulus_id}: a lead trim of {lead_s} s leaves no volume")
@@ -403,7 +432,7 @@ def trim_final_frame(rows: pd.DataFrame, delays=fs_enc.DELAYS_TR) -> pd.DataFram
     for i, r in zip(out.index, out.itertuples(index=False)):
         tr = float(r.repetition_time)
         last = np.floor(float(r.play_s) / fs_enc.FRAME_S - 1e-9) * fs_enc.FRAME_S
-        reach = fs_enc.film_volume_starts(r.onset, int(r.start), int(r.n), tr) - min(delays) * tr + tr
+        reach = placed_volume_starts(r, tr) - min(delays) * tr + tr
         n = int(np.searchsorted(reach, last + 1e-6, side="right"))
         if n <= 0:
             raise RuntimeError(f"{r.stimulus_id}: trimming the final frame leaves no volume")
@@ -419,20 +448,28 @@ def frame_features(features_root: Path, space: str, ids) -> list[FrameFeatures]:
     return out
 
 
-def film_design(rows: pd.DataFrame, feats: dict[str, FrameFeatures], cleaned: Path):
+def film_design(rows: pd.DataFrame, feats: dict[str, FrameFeatures], cleaned: Path, placed: bool = True):
     """FIR design, per-window z-scored responses and film groups, in row order."""
-    x, bands = film_fir(rows, feats)
+    x, bands = film_fir(rows, feats, placed)
     y, groups = film_responses(rows, cleaned)
     return x, y, groups, bands
 
 
-def film_fir(rows: pd.DataFrame, feats: dict[str, FrameFeatures]) -> tuple[np.ndarray, dict]:
-    """The FIR design alone, in row order (``film_design``'s x and bands)."""
+def film_fir(rows: pd.DataFrame, feats: dict[str, FrameFeatures], placed: bool = True
+             ) -> tuple[np.ndarray, dict]:
+    """The FIR design alone, in row order (``film_design``'s x and bands).
+
+    ``placed=False`` is functional-space's rule, the exact onset (a frame goes to the volume
+    holding its start). Only the ``equivalence`` verb reads it; no score does.
+    """
     xs, bands = [], None
     for r in rows.itertuples(index=False):
         tr = float(r.repetition_time)
-        starts = fs_enc.film_volume_starts(r.onset, r.start, r.n, tr)
-        x, bands = fir_design(feats[r.stimulus_id], starts, tr, fs_enc.DELAYS_TR, end=r.play_s)
+        if placed:
+            starts, end = placed_volume_starts(r, tr), placed_end(r.play_s)
+        else:
+            starts, end = fs_enc.film_volume_starts(r.onset, r.start, r.n, tr), r.play_s
+        x, bands = fir_design(feats[r.stimulus_id], starts, tr, fs_enc.DELAYS_TR, end=end)
         xs.append(x)
     return np.concatenate(xs), bands
 
@@ -491,6 +528,7 @@ def film_register(windows: pd.DataFrame, cleaned: Path, films: list[str]) -> dic
     n_columns = len(pd.read_csv(go.grayordinates_path(cleaned), sep="\t"))
     return {
         "name": "films", "design": "fir", "tr": trs[0], "frame_s": fs_enc.FRAME_S,
+        "frame_placement": FRAME_PLACEMENT,
         "delays_tr": list(fs_enc.DELAYS_TR), "groups": "film",
         "responses": {"tree": str(Path(cleaned).name), "columns": "grayordinates",
                       "n_columns": n_columns, "standardize": "z-score per film window",
@@ -995,7 +1033,7 @@ def film_model_features(long: pd.DataFrame, rows: pd.DataFrame, model: str, gate
         if present.size != n_bins:  # a bin may hold only NaN values, but it must have rows
             raise RuntimeError(f"{model} {r.stimulus_id}: {n_bins - present.size} grid bins with no row")
         tr = float(r.repetition_time)
-        on = window_bins(fs_enc.film_volume_starts(r.onset, r.start, r.n, tr), tr, n_bins)
+        on = window_bins(placed_volume_starts(r, tr), tr, n_bins)
         x, nm = gated_modulators(w.where(pd.Series(on, index=w.index), np.nan), on, gated,
                                  f"{r.stimulus_id} {model}")
         if names is not None and nm != names:
@@ -1124,7 +1162,7 @@ def film_grid(stimfeat: Path, rows: pd.DataFrame) -> dict[str, int]:
 
 def _window_on(r, n_bins: int) -> np.ndarray:
     tr = float(r.repetition_time)
-    return window_bins(fs_enc.film_volume_starts(r.onset, r.start, r.n, tr), tr, n_bins)
+    return window_bins(placed_volume_starts(r, tr), tr, n_bins)
 
 
 def film_word_on(onsets: pd.DataFrame, rows: pd.DataFrame, grid: dict[str, int]
@@ -1352,7 +1390,7 @@ def film_rescue_features(base: pd.DataFrame, rows: pd.DataFrame, member_long: pd
             raise RuntimeError(f"base {r.stimulus_id}: times are not bin starts on the {fs_enc.FRAME_S} s grid")
         n_bins = int(bins.max()) + 1
         tr = float(r.repetition_time)
-        on = window_bins(fs_enc.film_volume_starts(r.onset, r.start, r.n, tr), tr, n_bins)
+        on = window_bins(placed_volume_starts(r, tr), tr, n_bins)
         lost = sorted(set(np.flatnonzero(on)) - set(bins))
         if lost:
             raise RuntimeError(f"base {r.stimulus_id}: {len(lost)} window bins have no row")
@@ -3097,7 +3135,8 @@ def cmd_equivalence(args) -> None:
     for s in sorted(rows):
         r = film_rows(windows, s, paths.cleaned, list(rows[s]["stimulus_id"]))  # the held-out guard, same row order
         feats = {f.stimulus_id: f for f in frame_features(paths.features, args.space, r["stimulus_id"])}
-        x, y, groups, bands = film_design(r, feats, paths.cleaned)
+        # functional-space's own frame placement: the fits compared with used it
+        x, y, groups, bands = film_design(r, feats, paths.cleaned, placed=False)
         # the design and responses are functional-space's, bit for bit
         x0, y0, g0, b0 = fs_enc.film_design(r, paths.features, args.space, paths.cleaned)
         y0 = fs_enc._zscore_film_windows(y0, g0)
