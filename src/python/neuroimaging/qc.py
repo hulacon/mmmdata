@@ -14,6 +14,7 @@ Typical usage::
 from __future__ import annotations
 
 import json
+import math
 import re
 import warnings
 from pathlib import Path
@@ -109,20 +110,38 @@ T2W_KEY_IQMS: list[str] = T1W_KEY_IQMS
 #
 # * ``efc_shellNN`` / ``fber_shellNN``: shell01 is the b0, shell02-04 the
 #   diffusion shells in ascending b.
-# * ``snr_cc_shell0`` is b0 SNR in the corpus callosum. MRIQC 24.x numbers the
-#   diffusion-shell SNR one off: its shell list starts with the b0 while its
-#   b-value list does not, so ``snr_cc_shell1_*`` is the b0 again (best ==
-#   worst), ``shell2`` is b = 1000, ``shell3`` is b = 2000, and the highest
-#   shell is never reported. Only the two real diffusion shells are listed.
+# * ``snr_cc_shell0`` is b0 SNR in the corpus callosum. What ``shell<N>`` means
+#   from 1 up depends on the MRIQC version, so there are two lists and
+#   :func:`key_iqms` picks one:
 #
-# Deliberately absent: ``fd_*`` and ``ndc`` (see :data:`INVALID_IQMS`), and
+#   - before 26.1.1 the numbering is one off: the shell list starts with the b0
+#     while the b-value list does not, so ``snr_cc_shell1_*`` is the b0 again
+#     (best == worst), ``shell2`` is b = 1000, ``shell3`` is b = 2000, and the
+#     highest shell is never reported. Only the two real ones are listed.
+#   - from 26.1.1, ``shell1``-``shell3`` are b = 1000, 2000 and 3000.
+#
+# Deliberately absent: ``fd_*`` (see :func:`invalid_iqms`), ``ndc`` (invalid
+# before 26.0; QSIPrep's is taken on the analysed series), and
 # ``snr``/``fwhm_avg``/``gsr_*``, which MRIQC writes only for other modalities.
-DWI_KEY_IQMS: list[str] = [
-    "snr_cc_shell0", "snr_cc_shell2_worst", "snr_cc_shell3_worst",
+_DWI_OTHER_IQMS = [
     "efc_shell01", "efc_shell02", "efc_shell03", "efc_shell04",
     "fber_shell01", "fber_shell02", "fber_shell03", "fber_shell04",
     "fa_nans", "fa_degenerate",
 ]
+#: Diffusion key IQMs of files written before :data:`SHELLS_FIXED_IN`.
+DWI_KEY_IQMS: list[str] = [
+    "snr_cc_shell0", "snr_cc_shell2_worst", "snr_cc_shell3_worst", *_DWI_OTHER_IQMS,
+]
+#: The same from that version on.
+DWI_KEY_IQMS_26: list[str] = [
+    "snr_cc_shell0", "snr_cc_shell1_worst", "snr_cc_shell2_worst", "snr_cc_shell3_worst",
+    *_DWI_OTHER_IQMS,
+]
+
+#: First release whose ``snr_cc_shell<N>`` counts diffusion-weighted shells.
+SHELLS_FIXED_IN = (26, 1, 1)
+#: First release whose diffusion ``ndc`` correlates neighbouring volumes.
+NDC_FIXED_IN = (26, 0, 0)
 
 _KEY_IQMS_BY_MODALITY: dict[str, list[str]] = {
     "bold": BOLD_KEY_IQMS,
@@ -133,17 +152,18 @@ _KEY_IQMS_BY_MODALITY: dict[str, list[str]] = {
 
 #: MRIQC outputs that are computed wrongly for a modality, with the reason.
 #: They are dropped whenever an IQM file of that modality is read, and asking
-#: for one by name raises rather than returning a value.
+#: for one by name raises rather than returning a value. These are the rules
+#: for 24.x; :func:`invalid_iqms` gives the ones for a file's own version.
 #:
 #: dwi ``ndc``: MRIQC 24.x masks the series to a voxels-by-volumes array, then
 #: indexes it with volume numbers, so its "neighbouring-DWI correlation"
 #: correlates a few voxels at the edge of the brain mask and swings with the
-#: mask. Upstream has fixed the indexing, but affected files carry no marker.
+#: mask. Fixed in 26.0, whose ``ndc`` is returned.
 #:
 #: dwi ``fd_*``: MRIQC estimates diffusion head motion by registering volumes
 #: across shells, where the contrast difference between b-values reads as
 #: displacement (several millimetres of "motion" on every run of a real
-#: multi-shell dataset).
+#: multi-shell dataset). 26.x estimates it the same way.
 _DWI_FD_REASON = (
     "MRIQC's diffusion FD registers volumes across shells, so b-value "
     "contrast reads as millimetres of motion. Use QSIPrep's eddy-based "
@@ -164,9 +184,37 @@ INVALID_IQMS: dict[str, dict[str, str]] = {
 }
 
 
-def _check_metrics(modality: str, metrics: Sequence[str] | None) -> None:
-    """Raise if *metrics* names an IQM listed in :data:`INVALID_IQMS` for *modality*."""
+def _release(version: str) -> tuple[int, ...]:
+    """``(major, minor, patch)`` of a self-reported MRIQC version; () if unreadable.
+
+    ``()`` sorts below every release, so an unreadable version gets 24.x rules.
+    """
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+    return tuple(int(part) for part in m.groups()) if m else ()
+
+
+def key_iqms(modality: str, version: str = "") -> list[str]:
+    """The default IQMs for *modality*, as MRIQC *version* names them.
+
+    *version* is the one recorded in the file (:func:`read_iqms`). Only
+    diffusion depends on it.
+    """
+    if modality == "dwi" and _release(version) >= SHELLS_FIXED_IN:
+        return DWI_KEY_IQMS_26
+    return _KEY_IQMS_BY_MODALITY.get(modality, BOLD_KEY_IQMS)
+
+
+def invalid_iqms(modality: str, version: str = "") -> dict[str, str]:
+    """IQMs MRIQC *version* computes wrongly for *modality*, with the reason."""
     invalid = INVALID_IQMS.get(modality, {})
+    if _release(version) >= NDC_FIXED_IN:
+        return {k: why for k, why in invalid.items() if k != "ndc"}
+    return invalid
+
+
+def _check_metrics(modality: str, metrics: Sequence[str] | None, version: str = "") -> None:
+    """Raise if *metrics* names one of MRIQC *version*'s :func:`invalid_iqms`."""
+    invalid = invalid_iqms(modality, version)
     asked = [m for m in (metrics or ()) if m in invalid]
     if asked:
         raise ValueError(
@@ -194,6 +242,10 @@ _ENTITY_RE = re.compile(
 )
 
 
+#: The keys :func:`parse_bids_entities` returns.
+_ENTITY_FIELDS = ("subject", "session", "task", "acq", "dir", "run", "suffix")
+
+
 def parse_bids_entities(filename: str) -> dict[str, str | None]:
     """Extract BIDS entities from a filename (stem or full name).
 
@@ -206,29 +258,111 @@ def parse_bids_entities(filename: str) -> dict[str, str | None]:
         stem = Path(stem).stem
     m = _ENTITY_RE.search(stem)
     if not m:
-        return {k: None for k in ("subject", "session", "task", "acq", "dir", "run", "suffix")}
-    return {k: m.group(k) for k in ("subject", "session", "task", "acq", "dir", "run", "suffix")}
+        return {k: None for k in _ENTITY_FIELDS}
+    return {k: m.group(k) for k in _ENTITY_FIELDS}
 
 
 # ---------------------------------------------------------------------------
-# Internal helpers
+# IQM files: two formats, never mixed
 # ---------------------------------------------------------------------------
+#
+# Up to 24.x MRIQC writes one ``<stem>.json`` per image: IQMs, BIDS metadata and
+# provenance together. From 26.0 it writes ``<stem>+iqms.parquet`` with the IQMs
+# (one row, the same column names) and ``<stem>+iqms.json`` with the rest. The
+# *values* are not comparable between the two, so a tree holding both is an
+# error here, not a longer table.
 
-_MODALITY_GLOB: dict[str, tuple[str, str]] = {
-    "bold": ("func", "*_bold.json"),
-    "T1w":  ("anat", "*_T1w.json"),
-    "T2w":  ("anat", "*_T2w.json"),
-    "dwi":  ("dwi",  "*_dwi.json"),
+#: What an IQM file adds to the image's stem, by format.
+IQM_EXTENSIONS: dict[str, str] = {"json": ".json", "parquet": "+iqms.parquet"}
+
+_MODALITY_DATATYPE: dict[str, str] = {
+    "bold": "func", "T1w": "anat", "T2w": "anat", "dwi": "dwi",
 }
 
 
-def collect_mriqc_jsons(
+class MriqcFormatError(ValueError):
+    """An MRIQC tree that cannot be read as one consistent set of IQMs."""
+
+
+def format_of_version(version: str) -> str | None:
+    """The :data:`IQM_EXTENSIONS` key MRIQC *version* writes, or None if unreadable.
+
+    Takes a container tag or a self-reported version: both start with the major
+    version, which is all this needs.
+    """
+    m = re.match(r"(\d+)\.", version)
+    if m is None:
+        return None
+    return "parquet" if int(m.group(1)) >= 26 else "json"
+
+
+def tree_format(mriqc_dir: str | Path) -> str | None:
+    """The format of the MRIQC version that last finished in *mriqc_dir*.
+
+    From the tree's ``dataset_description.json``; None when it records none.
+    """
+    try:
+        desc = json.loads((Path(mriqc_dir) / "dataset_description.json").read_text())
+        return format_of_version(str(desc["GeneratedBy"][0]["Version"]))
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
+def read_iqms(path: str | Path) -> tuple[dict[str, Any], str]:
+    """One IQM file's values, and the MRIQC version recorded with them.
+
+    Parameters
+    ----------
+    path : path
+        An IQM file in either format.
+
+    Returns
+    -------
+    (dict, str)
+        IQMs as plain Python values, with ``None`` for a non-finite one in
+        either format; and the version, ``""`` if a json records none.
+
+    Raises
+    ------
+    MriqcFormatError
+        A parquet file without a readable sidecar: its version, which decides
+        what some keys mean, is unknown.
+    """
+    path = Path(path)
+    if path.name.endswith(IQM_EXTENSIONS["parquet"]):
+        import pyarrow.parquet as pq
+
+        rows = pq.read_table(path).to_pylist()
+        if len(rows) != 1:
+            raise MriqcFormatError(f"{path}: expected one row of IQMs, found {len(rows)}")
+        data = rows[0]
+        sidecar = path.with_suffix(".json")
+        try:
+            version = str(json.loads(sidecar.read_text())["mriqc_version"])
+        except (OSError, ValueError, LookupError, TypeError) as exc:
+            raise MriqcFormatError(
+                f"{path}: no MRIQC version in its sidecar {sidecar.name} ({exc!r}), so its "
+                "keys cannot be interpreted. Re-run MRIQC for this image."
+            ) from exc
+    else:
+        with open(path) as f:
+            data = json.load(f)
+        version = str((data.get("provenance") or {}).get("version") or "")
+    iqms = {
+        k: None if isinstance(v, float) and not math.isfinite(v) else v
+        for k, v in data.items()
+        if k not in ("bids_meta", "provenance")
+    }
+    return iqms, version
+
+
+def collect_iqm_files(
     mriqc_dir: str | Path,
     modality: str = "bold",
     subject: str | None = None,
     session: str | None = None,
 ) -> list[Path]:
-    """Glob for MRIQC IQM JSON files matching filters.
+    """MRIQC's IQM files matching the filters, in whichever format the tree uses.
 
     Parameters
     ----------
@@ -242,66 +376,107 @@ def collect_mriqc_jsons(
     Returns
     -------
     list of Path
-        Sorted list of matching JSON file paths.
+        Sorted. Empty only when MRIQC wrote nothing for the selection.
+
+    Raises
+    ------
+    FileNotFoundError
+        There is no tree at *mriqc_dir*.
+    MriqcFormatError
+        The selection holds both formats, or MRIQC did write output for it and
+        none is in a format read here. Either would otherwise come back as a
+        wrong or empty table.
     """
     mriqc_dir = Path(mriqc_dir)
-    if modality not in _MODALITY_GLOB:
-        raise ValueError(f"Unknown modality {modality!r}; expected one of {list(_MODALITY_GLOB)}")
+    if modality not in _MODALITY_DATATYPE:
+        raise ValueError(
+            f"Unknown modality {modality!r}; expected one of {list(_MODALITY_DATATYPE)}"
+        )
+    if not mriqc_dir.is_dir():
+        raise FileNotFoundError(
+            f"No MRIQC tree at {mriqc_dir}. If it was renamed, set "
+            "neuroimaging.constants.DEFAULT_MRIQC to its name."
+        )
 
-    datatype, pattern = _MODALITY_GLOB[modality]
+    datatype = _MODALITY_DATATYPE[modality]
     sub_part = f"sub-{subject}" if subject else "sub-*"
     ses_part = f"ses-{session}" if session else "ses-*"
+    folder = f"{sub_part}/{ses_part}/{datatype}"
 
-    results = sorted(mriqc_dir.glob(f"{sub_part}/{ses_part}/{datatype}/{pattern}"))
-    # Exclude timeseries JSONs (MRIQC writes *_timeseries.json alongside IQM JSONs)
-    return [p for p in results if "_timeseries" not in p.name]
-
-
-def load_iqms(
-    json_path: str | Path,
-    key_metrics: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """Load a single MRIQC JSON and extract IQMs.
-
-    Parameters
-    ----------
-    json_path : path
-        Path to an MRIQC IQM JSON file.
-    key_metrics : sequence of str, optional
-        If provided, only include these metric keys (plus entities).
-        Metrics not present in the file are returned as ``None``.
-        Naming one of the file's modality's :data:`INVALID_IQMS` raises
-        ``ValueError``.
-
-    Returns
-    -------
-    dict
-        ``{"entities": {...}, "iqms": {...}}`` where *entities* are parsed
-        BIDS entities and *iqms* are the metric values. The modality's
-        :data:`INVALID_IQMS` are never included.
-    """
-    json_path = Path(json_path)
-    with open(json_path) as f:
-        data = json.load(f)
-
-    entities = parse_bids_entities(json_path.name)
-    invalid = INVALID_IQMS.get(entities["suffix"] or "", {})
-    _check_metrics(entities["suffix"] or "", key_metrics)
-    # Remove non-IQM keys, and IQMs this modality's MRIQC computes wrongly
-    iqms = {
-        k: v for k, v in data.items()
-        if k not in ("bids_meta", "provenance") and k not in invalid
+    # The suffix does the filtering: neither MRIQC's *_timeseries.json nor the
+    # *+iqms.json sidecar ends "_<modality>.json".
+    found = {
+        fmt: sorted(mriqc_dir.glob(f"{folder}/*_{modality}{extension}"))
+        for fmt, extension in IQM_EXTENSIONS.items()
     }
+    if all(found.values()):
+        raise MriqcFormatError(
+            f"{mriqc_dir} mixes two MRIQC versions' {modality} metrics: "
+            f"{len(found['json'])} .json (24.x) and {len(found['parquet'])} +iqms.parquet "
+            f"(26.x), e.g. {found['json'][0].name} and {found['parquet'][0].name}. Their "
+            "values are not comparable; keep each version in its own tree."
+        )
+    files = found["json"] or found["parquet"]
+    if files:
+        return files
 
-    if key_metrics is not None:
-        iqms = {k: iqms.get(k) for k in key_metrics}
-
-    return {"entities": entities, "iqms": iqms}
+    # Nothing to read. A per-image report or any other file for the image means
+    # MRIQC ran, so the answer is not "none".
+    reports = [
+        p for p in mriqc_dir.glob(f"{sub_part}_*_{modality}.html")
+        if session is None or parse_bids_entities(p.name)["session"] == session
+    ]
+    unread = sorted([*mriqc_dir.glob(f"{folder}/*_{modality}*"), *reports])
+    if unread:
+        raise MriqcFormatError(
+            f"{mriqc_dir} holds MRIQC {modality} output but no metrics file in a format "
+            f"read here ({', '.join('*' + e for e in IQM_EXTENSIONS.values())}). "
+            f"{len(unread)} other file(s), e.g. {unread[0].name}. Either another MRIQC "
+            "version wrote them or the run died before writing its metrics."
+        )
+    return []
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+def load_iqms(
+    iqm_path: str | Path,
+    key_metrics: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Load a single MRIQC IQM file, in either format.
+
+    Parameters
+    ----------
+    iqm_path : path
+        Path to an IQM file (``<stem>.json`` or ``<stem>+iqms.parquet``).
+    key_metrics : sequence of str, optional
+        If provided, only include these metric keys (plus entities).
+        Metrics not present in the file are returned as ``None``.
+        Naming one of the file's :func:`invalid_iqms` raises ``ValueError``.
+
+    Returns
+    -------
+    dict
+        ``{"entities": {...}, "iqms": {...}, "mriqc_version": str}`` where
+        *entities* are parsed BIDS entities and *iqms* are the metric values.
+        The file's :func:`invalid_iqms` are never included.
+    """
+    iqm_path = Path(iqm_path)
+    data, version = read_iqms(iqm_path)
+
+    entities = parse_bids_entities(iqm_path.name)
+    modality = entities["suffix"] or ""
+    _check_metrics(modality, key_metrics, version)
+    invalid = invalid_iqms(modality, version)
+    iqms = {k: v for k, v in data.items() if k not in invalid}
+
+    if key_metrics is not None:
+        iqms = {k: iqms.get(k) for k in key_metrics}
+
+    return {"entities": entities, "iqms": iqms, "mriqc_version": version}
+
 
 def list_reports(
     mriqc_dir: str | Path | None = None,
@@ -387,19 +562,32 @@ def get_iqm_table(
     Returns
     -------
     list of dict
-        One dict per run with entity + metric fields.
+        One dict per run with entity + metric fields. Empty only when MRIQC
+        wrote nothing for the selection; see :func:`collect_iqm_files` for what
+        raises instead.
     """
-    _check_metrics(modality, metrics)
-    paths = collect_mriqc_jsons(mriqc_dir, modality, subject, session)
+    loaded = [load_iqms(p) for p in collect_iqm_files(mriqc_dir, modality, subject, session)]
+    versions = sorted({entry["mriqc_version"] for entry in loaded}) or [""]
+    for version in versions:
+        _check_metrics(modality, metrics, version)
     if metrics is None:
-        metrics = _KEY_IQMS_BY_MODALITY.get(modality, BOLD_KEY_IQMS)
+        defaults = [key_iqms(modality, version) for version in versions]
+        if any(keys != defaults[0] for keys in defaults):
+            raise MriqcFormatError(
+                f"{mriqc_dir} mixes MRIQC versions that number the {modality} shells "
+                f"differently ({', '.join(versions)}). Re-run MRIQC so it is uniform."
+            )
+        metrics = defaults[0]
 
-    rows = []
-    for p in paths:
-        loaded = load_iqms(p, key_metrics=metrics)
-        row = {**loaded["entities"], **loaded["iqms"]}
-        rows.append(row)
-    return rows
+    return [
+        {**entry["entities"], **{k: entry["iqms"].get(k) for k in metrics}}
+        for entry in loaded
+    ]
+
+
+def _metrics_in(rows: list[dict[str, Any]]) -> list[str]:
+    """The IQM columns of :func:`get_iqm_table` rows, in order."""
+    return [k for k in rows[0] if k not in _ENTITY_FIELDS]
 
 
 def aggregate_iqms(
@@ -435,12 +623,8 @@ def aggregate_iqms(
     if not rows:
         return {"modality": modality, "group_by": group_by, "metrics": [], "groups": {}}
 
-    if metrics is None:
-        metrics = _KEY_IQMS_BY_MODALITY.get(modality, BOLD_KEY_IQMS)
-
     df = pd.DataFrame(rows)
-    # Only keep metrics that actually appear as columns
-    available_metrics = [m for m in metrics if m in df.columns]
+    available_metrics = _metrics_in(rows)
 
     if group_by == "global":
         # Single group
@@ -546,11 +730,8 @@ def detect_outliers(
             "outliers": [], "summary_by_subject": {},
         }
 
-    if metrics is None:
-        metrics = _KEY_IQMS_BY_MODALITY.get(modality, BOLD_KEY_IQMS)
-
     df = pd.DataFrame(rows)
-    available_metrics = [m for m in metrics if m in df.columns]
+    available_metrics = _metrics_in(rows)
 
     outlier_records = []
     thresholds: dict[str, Any] = {}
@@ -817,6 +998,17 @@ def processing_status(
 
     bids_bold_keys = {_bold_key(f) for f in bids_bold_files}
 
+    # Collected across subjects at once, so a tree mixing formats by subject is
+    # an error here too. No tree at all is a true "nothing processed yet", said
+    # in the totals so a renamed tree does not pass for one.
+    mriqc_files: list[Path] = []
+    mriqc_note = None
+    if pipeline in ("mriqc", "both"):
+        try:
+            mriqc_files = collect_iqm_files(mriqc_dir, "bold", subject=subject)
+        except FileNotFoundError as exc:
+            mriqc_note = str(exc)
+
     subjects_info: dict[str, Any] = {}
 
     # Group by subject
@@ -832,11 +1024,7 @@ def processing_status(
         }
 
         if pipeline in ("mriqc", "both"):
-            mriqc_jsons = collect_mriqc_jsons(mriqc_dir, "bold", subject=sub)
-            mriqc_keys = set()
-            for p in mriqc_jsons:
-                ents = parse_bids_entities(p.name)
-                mriqc_keys.add((ents["subject"], ents["session"], ents["task"], ents.get("run")))
+            mriqc_keys = {k for k in map(_bold_key, mriqc_files) if k[0] == sub}
             mriqc_sessions = sorted({k[1] for k in mriqc_keys if k[1]})
             missing_bold = sub_bids - mriqc_keys
             info["mriqc"] = {
@@ -878,6 +1066,8 @@ def processing_status(
         total_mriqc = sum(s.get("mriqc", {}).get("n_mriqc_bold", 0) for s in subjects_info.values())
         totals["n_mriqc_bold"] = total_mriqc
         totals["pct_mriqc_complete"] = round(100 * total_mriqc / total_bids, 1) if total_bids > 0 else 0
+        if mriqc_note:
+            totals["mriqc_note"] = mriqc_note
     if pipeline in ("fmriprep", "both"):
         total_fmriprep = sum(s.get("fmriprep", {}).get("n_fmriprep_bold", 0) for s in subjects_info.values())
         totals["n_fmriprep_bold"] = total_fmriprep
@@ -934,28 +1124,27 @@ def run_details(
         "run": run, "suffix": suffix,
     }
 
-    # MRIQC IQMs — find matching JSON
-    datatype = {"bold": "func", "T1w": "anat", "T2w": "anat", "dwi": "dwi"}.get(suffix, "func")
-    mriqc_json = mriqc_dir / f"sub-{subject}" / f"ses-{session}" / datatype / f"{stem}.json"
-
-    if mriqc_json.exists():
-        loaded = load_iqms(mriqc_json)  # All metrics, no filtering
+    # MRIQC IQMs: the exact name, else the first file that only adds entities
+    # (acq, dir) to the ones asked for
+    try:
+        files = collect_iqm_files(mriqc_dir, suffix, subject=subject, session=session)
+        missing = f"No MRIQC metrics file found for {stem}"
+    except FileNotFoundError as exc:
+        files, missing = [], str(exc)
+    exact = [p for p in files if p.name in {stem + e for e in IQM_EXTENSIONS.values()}]
+    candidates = exact or [
+        p for p in files
+        if f"_task-{task}_" in p.name and (not run or f"run-{run}" in p.name)
+    ]
+    if candidates:
+        loaded = load_iqms(candidates[0])  # All metrics, no filtering
         result["mriqc_iqms"] = loaded["iqms"]
-    else:
-        # Try glob in case of acq/dir entities we missed
-        candidates = list((mriqc_dir / f"sub-{subject}" / f"ses-{session}" / datatype).glob(
-            f"*_task-{task}_*_{suffix}.json"
-        ))
-        if run:
-            candidates = [c for c in candidates if f"run-{run}" in c.name]
-        candidates = [c for c in candidates if "_timeseries" not in c.name]
-        if candidates:
-            loaded = load_iqms(candidates[0])
-            result["mriqc_iqms"] = loaded["iqms"]
+        result["mriqc_version"] = loaded["mriqc_version"]
+        if not exact:
             result["mriqc_file"] = candidates[0].name
-        else:
-            result["mriqc_iqms"] = None
-            result["mriqc_note"] = f"No MRIQC JSON found for {stem}"
+    else:
+        result["mriqc_iqms"] = None
+        result["mriqc_note"] = missing
 
     # fMRIPrep motion — only for BOLD
     if suffix == "bold":

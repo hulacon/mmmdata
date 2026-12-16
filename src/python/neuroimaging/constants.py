@@ -41,6 +41,22 @@ def recorded_variant(variant: str) -> str:
     if variant == "fmriprep" and DEFAULT_VARIANT == "fmriprep_v1":
         return "fmriprep_v1"
     return variant
+
+
+# ---------------------------------------------------------------------------
+# MRIQC tree
+# ---------------------------------------------------------------------------
+
+#: The MRIQC tree analyses and QC tools read, a key of DERIVATIVES_DIRS. The
+#: one switch for moving every reader between ``mriqc`` and ``mriqc_v1`` (an
+#: earlier MRIQC version's outputs, kept under their own name), so code that
+#: reads IQMs takes its tree from here, never spells ``mriqc``. Set it in the
+#: same change as a rename of the tree on disk. What *writes* or checks the
+#: tree a pipeline run fills (``run_mriqc``, the pipeline validator) uses
+#: ``derivatives/mriqc`` whatever this says.
+DEFAULT_MRIQC: str = "mriqc"
+
+
 DEFAULT_SPACE: str = "MNI152NLin2009cAsym_res-2"
 # fMRIPrep's own label (``--output-spaces func``) for the run's native BOLD
 # grid. Those files carry NO ``space-`` entity on disk
@@ -55,6 +71,7 @@ DERIVATIVES_DIRS: dict[str, str] = {
     "fmriprep_nordic": "derivatives/fmriprep_nordic",
     "nordic": "derivatives/nordic",
     "mriqc": "derivatives/mriqc",
+    "mriqc_v1": "derivatives/mriqc_v1",
     "preprocessing_qc": "derivatives/preprocessing_qc",
     "ready": "derivatives/ready",
 }

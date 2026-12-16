@@ -1510,10 +1510,11 @@ _register(MeasureGuidance(
     ),
     auto_flag=_IQR_FLAG,
     caveats=(
-        "MRIQC 24.x numbers these shells one off: ``snr_cc_shell1_*`` is the "
-        "b0 again (best equals worst), ``shell2`` the first diffusion shell, "
-        "and the highest shell is never reported. Read the shell from "
-        "``qc.DWI_KEY_IQMS``, not from the key."
+        "MRIQC before 26.1.1 numbers these shells one off: "
+        "``snr_cc_shell1_*`` is the b0 again (best equals worst), ``shell2`` "
+        "the first diffusion shell, and the highest shell is never reported. "
+        "From 26.1.1 ``shell1`` is the first diffusion shell. The same key "
+        "therefore names a different b-value in each, so never compare the two."
     ),
     references=(_MRIQC_MEASURES,),
 ))

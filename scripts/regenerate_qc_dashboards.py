@@ -19,8 +19,8 @@ REPO_PYTHON = Path(__file__).resolve().parent.parent / "src" / "python"
 if str(REPO_PYTHON) not in sys.path:
     sys.path.insert(0, str(REPO_PYTHON))
 
-from neuroimaging.constants import (DEFAULT_BIDS_ROOT, DEFAULT_VARIANT, DERIVATIVES_DIRS,  # noqa: E402
-                                   FMRIPREP_VARIANTS)
+from neuroimaging.constants import (DEFAULT_BIDS_ROOT, DEFAULT_MRIQC, DEFAULT_VARIANT,  # noqa: E402
+                                   DERIVATIVES_DIRS, FMRIPREP_VARIANTS)
 from neuroimaging.qc_dashboard import generate_dashboard  # noqa: E402
 
 
@@ -52,7 +52,7 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    mriqc_dir = args.bids_root / DERIVATIVES_DIRS["mriqc"]
+    mriqc_dir = args.bids_root / DERIVATIVES_DIRS[DEFAULT_MRIQC]
     fmriprep_dir = args.bids_root / DERIVATIVES_DIRS[args.variant]
     decisions_dir = args.bids_root / DERIVATIVES_DIRS["preprocessing_qc"]
     out_dir = args.out_dir or (args.bids_root / "derivatives" / "qc_review")

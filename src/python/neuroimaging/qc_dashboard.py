@@ -45,8 +45,9 @@ AUTOMATED_REVIEWERS = {"auto-stub", "auto", "automated", ""}
 # Subset of key IQMs to display in the dashboard table (keep it scannable)
 _DASHBOARD_BOLD_COLS = ["fd_mean", "fd_perc", "tsnr", "dvars_std", "efc", "fber"]
 _DASHBOARD_ANAT_COLS = ["cnr", "cjv", "efc", "fber", "snr_total", "qi_1", "wm2max"]
-# b0 SNR, highest reported diffusion-shell SNR, b0 EFC/FBER, FA degeneracy;
-# see qc.DWI_KEY_IQMS for the shell numbering.
+# b0 SNR, highest reported diffusion-shell SNR, b0 EFC/FBER, FA degeneracy.
+# shell3 is the highest reported shell in every MRIQC version, but a different
+# b-value before 26.1.1; see qc.DWI_KEY_IQMS for the numbering.
 _DASHBOARD_DWI_COLS = [
     "snr_cc_shell0", "snr_cc_shell3_worst", "efc_shell01", "fber_shell01", "fa_degenerate",
 ]

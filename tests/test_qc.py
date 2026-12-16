@@ -46,41 +46,41 @@ class TestParseBidsEntities:
 
 
 # ---------------------------------------------------------------------------
-# Tests — collect_mriqc_jsons
+# Tests — collect_iqm_files
 # ---------------------------------------------------------------------------
 
-class TestCollectMriqcJsons:
+class TestCollectIqmFiles:
 
     def test_collects_bold(self, mriqc_dir):
-        from neuroimaging.qc import collect_mriqc_jsons
-        files = collect_mriqc_jsons(mriqc_dir, "bold")
+        from neuroimaging.qc import collect_iqm_files
+        files = collect_iqm_files(mriqc_dir, "bold")
         assert len(files) == 8  # 2 subjects * 2 sessions * 2 runs
 
     def test_filter_by_subject(self, mriqc_dir):
-        from neuroimaging.qc import collect_mriqc_jsons
-        files = collect_mriqc_jsons(mriqc_dir, "bold", subject="01")
+        from neuroimaging.qc import collect_iqm_files
+        files = collect_iqm_files(mriqc_dir, "bold", subject="01")
         assert len(files) == 4
 
     def test_filter_by_session(self, mriqc_dir):
-        from neuroimaging.qc import collect_mriqc_jsons
-        files = collect_mriqc_jsons(mriqc_dir, "bold", subject="01", session="01")
+        from neuroimaging.qc import collect_iqm_files
+        files = collect_iqm_files(mriqc_dir, "bold", subject="01", session="01")
         assert len(files) == 2
 
     def test_collects_t1w(self, mriqc_dir):
-        from neuroimaging.qc import collect_mriqc_jsons
-        files = collect_mriqc_jsons(mriqc_dir, "T1w")
+        from neuroimaging.qc import collect_iqm_files
+        files = collect_iqm_files(mriqc_dir, "T1w")
         assert len(files) == 2
 
     def test_excludes_timeseries(self, mriqc_dir):
-        from neuroimaging.qc import collect_mriqc_jsons
-        files = collect_mriqc_jsons(mriqc_dir, "bold", subject="01", session="01")
+        from neuroimaging.qc import collect_iqm_files
+        files = collect_iqm_files(mriqc_dir, "bold", subject="01", session="01")
         names = [f.name for f in files]
         assert not any("timeseries" in n for n in names)
 
     def test_invalid_modality(self, mriqc_dir):
-        from neuroimaging.qc import collect_mriqc_jsons
+        from neuroimaging.qc import collect_iqm_files
         with pytest.raises(ValueError, match="Unknown modality"):
-            collect_mriqc_jsons(mriqc_dir, "invalid")
+            collect_iqm_files(mriqc_dir, "invalid")
 
 
 # ---------------------------------------------------------------------------

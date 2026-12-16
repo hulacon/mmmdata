@@ -197,23 +197,15 @@ rm -rf /projects/hulacon/shared/mmmdata/derivatives/mriqc/work/
 The MRIQC outputs can be integrated with your existing fMRIPrep derivatives:
 
 ```python
-from core.bids_utils import get_subject_summary
+from neuroimaging.constants import DEFAULT_BIDS_ROOT, DEFAULT_MRIQC, DERIVATIVES_DIRS
+from neuroimaging.qc import get_iqm_table
 import pandas as pd
-import json
 
-# Get MRIQC metrics for a subject
-subject = 'sub-01'
-mriqc_dir = '/projects/hulacon/shared/mmmdata/derivatives/mriqc'
-
-# Load BOLD metrics
-bold_metrics = []
-for json_file in Path(mriqc_dir).glob(f'{subject}_*_bold.json'):
-    with open(json_file) as f:
-        metrics = json.load(f)
-        bold_metrics.append(metrics)
-
-df = pd.DataFrame(bold_metrics)
-print(df[['subject_id', 'session_id', 'task_id', 'fd_mean', 'tsnr']])
+# BOLD metrics for one subject, from the MRIQC tree readers use. Reads 24.x's
+# json and 26.x's parquet alike.
+mriqc_dir = DEFAULT_BIDS_ROOT / DERIVATIVES_DIRS[DEFAULT_MRIQC]
+df = pd.DataFrame(get_iqm_table(mriqc_dir, 'bold', subject='##'))
+print(df[['subject', 'session', 'task', 'fd_mean', 'tsnr']])
 ```
 
 ## Documentation
