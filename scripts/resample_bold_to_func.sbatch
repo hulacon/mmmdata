@@ -27,13 +27,17 @@
 #     sbatch --export=ALL,FPREP_SUBJECT=sub-03,FPREP_SESSION=$ses resample_bold_to_func.sbatch
 #   done
 #
+# FMRIPREP_IMAGE sets the container (default: fMRIPrep 24.1.1). Use the version that
+# made the tree: 24.1 and 25.2 build the fieldmap differently at the edge of the
+# field of view.
+#
 # A tree from fMRIPrep 26 on needs the gradient-nonlinearity warp. For one, also
 # export:
 #   FPREP_TREE      the tree, relative to the BIDS root
 #   INPUT_TREE      the dataset fMRIPrep read, relative to the BIDS root (sidecars)
-#   GNC_MAP         the JSON that run had as FMRIPREP_GNC_MAP
-#   GNC_BINDS       the binds.txt of scripts/gnc/patch_fmriprep.sh
-#   FMRIPREP_IMAGE  the container those binds were made for
+#   GNC_MAP         the map duckbrain gave that run (FMRIPREP_GNC_MAP):
+#                   derivatives/gnc/sub-##/ses-##/sub-##_ses-##_gncmap.json
+#   GNC_PATCH_DIR   <duckbrain>/patches/fmriprep/<version>
 #==============================================================================
 
 if [ -z "${FPREP_SUBJECT}" ] || [ -z "${FPREP_SESSION}" ]; then
@@ -69,9 +73,10 @@ mkdir -p "${WORK_DIR}"
 
 BINDS=() ARGS=()
 if [ -n "${GNC_MAP:-}" ]; then
-    [ -f "${GNC_BINDS:-}" ] || { echo "ERROR: GNC_MAP needs GNC_BINDS (scripts/gnc/patch_fmriprep.sh)"; exit 1; }
-    mapfile -t BINDS < "${GNC_BINDS}"
-    BINDS+=(-B /gpfs:/gpfs)      # the map names files outside the BIDS root
+    [ -n "${GNC_PATCH_DIR:-}" ] || { echo "ERROR: GNC_MAP needs GNC_PATCH_DIR (<duckbrain>/patches/fmriprep/<version>)"; exit 1; }
+    SPECS=$(bash "${REPO_ROOT}/scripts/gnc_patch_binds.sh" "${GNC_PATCH_DIR}" "${FMRIPREP_IMAGE}") || exit 1
+    BINDS=(-B /gpfs:/gpfs)       # the map names files outside the BIDS root
+    while read -r spec; do BINDS+=(-B "${spec}"); done <<< "${SPECS}"
     ARGS+=(--gnc-map "${GNC_MAP}")
 fi
 [ -n "${FPREP_TREE:-}" ] && ARGS+=(--fmriprep-dir "${FPREP_TREE}")

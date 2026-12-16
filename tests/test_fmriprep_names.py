@@ -9,6 +9,7 @@ import ast
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -181,7 +182,7 @@ def test_trees_from_26_need_the_gradient_warp(tmp_path, capsys, version, needs):
     code = fn.main(["refuse-raw-bold", str(tmp_path), "a.sbatch"])
     err = capsys.readouterr().err
     assert code == (2 if needs else 0)
-    assert ("a.sbatch" in err and "FMRIPREP_GNC_MAP" in err) if needs else err == ""
+    assert ("a.sbatch" in err and "use_gnc" in err) if needs else err == ""
 
 
 def test_a_tree_of_unknown_version_is_an_error(tmp_path):
@@ -352,6 +353,61 @@ def test_resampler_applies_the_warp_to_the_series_before_unwarping(tmp_path, mon
     assert series["ref_file"] == str(func / f"{P}_{NEW['boldref']}")
     assert fmap["transforms"] == [str(func / f"{P}_{NEW['fmap_xfm']}")] and fmap["inverse"] == [True]
     assert (func / f"{P}_desc-preproc_bold.nii.gz").exists()
+
+
+def test_resampler_brings_the_fieldmap_to_the_run_without_the_warp_too(tmp_path, monkeypatch):
+    """run -> fieldmap is inverted, as in every fMRIPrep; uninverted, the field lands in the wrong place."""
+    rb, calls = _load("scripts/resample_bold_to_func.py"), {}
+    func, _, _, argv = _resampler_world(tmp_path, "25.2.5")
+    monkeypatch.setattr(sys, "argv", argv)
+    _fake_interfaces(monkeypatch, calls, ["in_file"])
+    rb.main()
+    fmap, series = calls["ReconstructFieldmap"], calls["ResampleSeries"]
+    assert fmap["transforms"] == [str(func / f"{P}_{OLD['fmap_xfm']}")] and fmap["inverse"] == [True]
+    assert series["transforms"] == [str(func / f"{P}_{OLD['hmc_xfm']}")] and "gnc_warp" not in series
+    assert series["fieldmap"].startswith(str(tmp_path / "w"))  # intermediates stay in the work dir
+
+
+def _patch_dir(root: Path) -> Path:
+    d, site = root / "patches" / "fmriprep" / "0.0.0", "/opt/lib/site-packages"
+    names = ("nipost/resampling.py", "fmriprep/interfaces/resampling.py")
+    for n in names:
+        (d / n).parent.mkdir(parents=True)
+        (d / n).touch()
+    (d / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {site}/{n}\n" for n in names))
+    return d
+
+
+def _patch_binds(tmp_path: Path, patch_dir: Path, image_matches: bool = True):
+    """Run the bind script with a stand-in singularity whose checksum check passes or fails."""
+    stub = tmp_path / "bin" / "singularity"
+    stub.parent.mkdir(exist_ok=True)
+    stub.write_text(f"#!/bin/bash\ncat > /dev/null\nexit {0 if image_matches else 1}\n")
+    stub.chmod(0o755)
+    (tmp_path / "image.sif").touch()
+    env = {"PATH": f"{stub.parent}:/usr/bin:/bin"}  # no BASH_ENV: it would load real modules
+    return subprocess.run(["bash", REPO / "scripts" / "gnc_patch_binds.sh", patch_dir, tmp_path / "image.sif"],
+                          env=env, capture_output=True, text=True)
+
+
+def test_patch_binds_cover_every_patched_file(tmp_path):
+    d = _patch_dir(tmp_path)
+    out = _patch_binds(tmp_path, d)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == [f"{d}/{n}:/opt/lib/site-packages/{n}:ro" for n in
+                                  ("nipost/resampling.py", "fmriprep/interfaces/resampling.py")]
+
+
+def test_patch_binds_refuse_an_absent_or_partial_patch_and_another_release(tmp_path):
+    d = _patch_dir(tmp_path)
+    assert "no patch directory" in _patch_binds(tmp_path, tmp_path / "absent").stderr
+    out = _patch_binds(tmp_path, d, image_matches=False)
+    assert out.returncode == 1 and "does not hold" in out.stderr and not out.stdout
+    (d / "fmriprep/interfaces/resampling.py").unlink()
+    out = _patch_binds(tmp_path, d)
+    assert out.returncode == 1 and "incomplete" in out.stderr
+    (d / "SHA256SUMS").unlink()
+    assert "no SHA256SUMS" in _patch_binds(tmp_path, d).stderr
 
 
 def test_resampler_map_must_cover_every_run(tmp_path):

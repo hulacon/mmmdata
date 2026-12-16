@@ -25,8 +25,9 @@ Usage (via container):
 
 Trees from fMRIPrep 26 on are fitted on gradient-unwarped images, so raw BOLD
 resampled with their transforms must get the gradient-nonlinearity warp too.
-For those, pass ``--gnc-map`` (the JSON the patched fMRIPrep was given) and run
-in that patched container; without it the script refuses the tree.
+For those, pass ``--gnc-map`` (the map duckbrain wrote for the fMRIPrep run) and
+run in that fMRIPrep with duckbrain's patch bound over it, as the sbatch does;
+without the map the script refuses the tree.
 """
 
 import argparse
@@ -61,7 +62,7 @@ def load_gnc_map(path, sub, ses, prefixes):
 
     Keyed on the BOLD path in fMRIPrep's input dataset, each entry names the
     series before unwarping (``source``) and the ``warp`` and ``jacobian`` that
-    scripts/gnc/warp_to_voxels.py wrote. A run without an entry, or an entry
+    duckbrain (``core/gnc_job.py``) wrote. A run without an entry, or an entry
     without its files, is an error: no run may lose the warp silently.
     """
     with open(path) as f:
@@ -81,14 +82,14 @@ def load_gnc_map(path, sub, ses, prefixes):
 def resample_with_gradient_warp(gnc, boldref, hmc, coeffs, fmap_xfm, meta, cwd):
     """Motion, distortion and gradient warp in one interpolation, as the patched fMRIPrep 26 does it.
 
-    Needs the fMRIPrep container with the files of scripts/gnc/patch_fmriprep.sh
-    bound over it.
+    Needs the fMRIPrep container with duckbrain's ``patches/fmriprep/<version>``
+    bound over it (scripts/gnc_patch_binds.sh).
     """
     from fmriprep.interfaces import resampling as fr
 
     if 'gnc_warp' not in fr.ResampleSeries().inputs.copyable_trait_names():
-        raise RuntimeError('this fMRIPrep cannot apply the gradient warp: run it with the binds that '
-                           'scripts/gnc/patch_fmriprep.sh writes')
+        raise RuntimeError('this fMRIPrep cannot apply the gradient warp: bind duckbrain\'s '
+                           'patches/fmriprep/<version> over it (scripts/gnc_patch_binds.sh)')
     # run -> fieldmap is inverted to bring the fieldmap to the run (fMRIPrep: init_bold_native_wf)
     field = dict(in_coeffs=[coeffs], target_ref_file=boldref, transforms=[fmap_xfm], inverse=[True])
     fieldmap = fr.ReconstructFieldmap(**field).run(cwd=cwd).outputs.out_file
@@ -112,9 +113,8 @@ def resample_without_gradient_warp(bold_file, boldref_file, hmc_file, coeff_file
     recon.inputs.fmap_ref_file = epi_ref_file
     recon.inputs.target_ref_file = boldref_file
     recon.inputs.transforms = [b0_xfm_file]
-    recon.inputs.inverse = [False]
-    recon.base_dir = run_workdir
-    fmap_file = recon.run().outputs.out_file
+    recon.inputs.inverse = [True]  # as fMRIPrep: the field is brought from the fieldmap to the run
+    fmap_file = recon.run(cwd=run_workdir).outputs.out_file
 
     # Resample: HMC + SDC in one interpolation step, no STC
     rs = ResampleSeries()
@@ -125,8 +125,7 @@ def resample_without_gradient_warp(bold_file, boldref_file, hmc_file, coeff_file
     rs.inputs.pe_dir = meta['PhaseEncodingDirection']
     rs.inputs.ro_time = meta['TotalReadoutTime']
     rs.inputs.jacobian = True
-    rs.base_dir = run_workdir
-    return rs.run().outputs.out_file
+    return rs.run(cwd=run_workdir).outputs.out_file
 
 
 def resample_run(prefix, nordic_func_dir, fmriprep_func_dir, fmriprep_fmap_dir,
@@ -200,7 +199,7 @@ def main():
     parser.add_argument('--nordic-dir', default='derivatives/nordic/bids_input',
                         help='NORDIC BIDS input dir relative to bids-dir (default: derivatives/nordic/bids_input)')
     parser.add_argument('--gnc-map', default=None,
-                        help='gradient-warp JSON (the FMRIPREP_GNC_MAP of the fMRIPrep run); required for '
+                        help='gradient-warp map that duckbrain wrote for the fMRIPrep run (*_gncmap.json); required for '
                              'trees from fMRIPrep 26 on, refused for older ones')
     parser.add_argument('--work-dir', default=None,
                         help='Working directory for intermediates (default: tempdir, cleaned on exit)')

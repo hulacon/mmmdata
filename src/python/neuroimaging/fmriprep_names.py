@@ -232,7 +232,7 @@ def needs_gradient_warp(tree: Path | str) -> bool:
     """True if raw BOLD resampled with this tree's transforms must also get the gradient warp.
 
     From fMRIPrep 26 our trees are fitted on gradient-unwarped images
-    (``scripts/gnc/``), so their transforms start from unwarped positions, not
+    (duckbrain's ``gnc`` stage), so their transforms start from unwarped positions, not
     from the positions of the raw voxels. The tree itself does not record
     whether its input was unwarped; the version is what can be read.
     """
@@ -250,7 +250,7 @@ def refuse_raw_bold(tree: Path | str, what: str) -> None:
             f"{what} resamples raw BOLD without the gradient-nonlinearity warp, but {tree} is fMRIPrep "
             f"{fmriprep_version(tree)}: its transforms were estimated on gradient-unwarped images, so the result "
             "would be misplaced. Fix: use the tree's own preprocessed BOLD; or rerun fMRIPrep with the new "
-            "output space through the patched container (scripts/gnc/patch_fmriprep.sh) with FMRIPREP_GNC_MAP set; "
+            "output space through duckbrain with [gnc] use_gnc = true, which adds the warp; "
             "or, for the run's native grid, scripts/resample_bold_to_func.py --gnc-map")
 
 
