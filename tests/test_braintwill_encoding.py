@@ -67,6 +67,69 @@ def test_a_lead_trim_drops_the_volumes_whose_fir_reads_reach_before_it(harness):
     assert reach.min() >= 5.0
 
 
+def test_the_placed_onset_is_mmmgets_first_bin(harness):
+    """One rule, two homes: the harness's snap equals mmmget's first kept bin, ties included."""
+    import numpy as np
+    from mmmget import _tr
+
+    onset = np.concatenate([np.random.default_rng(0).uniform(0, 900, 2000), np.arange(0, 5, 0.25),
+                            [6.2499, 6.25, 6.2501, 6.7499, 6.75, 6.7501]])
+    want = _tr._first_kept_bin(onset, np.full(len(onset), 60.3)) * _tr.W
+    np.testing.assert_allclose([harness.placed_onset(o) for o in onset], want, atol=1e-9)
+
+
+def _ramp(harness, n_bins):
+    """A film whose one feature is its frame index."""
+    import numpy as np
+
+    x = np.arange(n_bins, dtype=np.float64)[:, None]
+    return {"film-00": harness.FrameFeatures("film-00", np.arange(n_bins) * 0.5, x, 0.5, {"f": slice(0, 1)})}
+
+
+@pytest.mark.parametrize("onset", [6.0, 6.2, 6.3, 6.49])
+def test_film_fir_places_frames_as_mmmget_does(harness, onset):
+    """Each volume × delay is the mean of the frames mmmget's grid puts in that TR."""
+    import numpy as np
+    from mmmget import _tr
+
+    tr, n_bins, play = 1.5, 120, 60.0
+    rows = _timed_rows(onset=onset, start=15, n=20).assign(play_s=play)
+    x, _ = harness.film_fir(rows, _ramp(harness, n_bins))
+    t = np.arange(n_bins) * 0.5
+    kept, b, _ = _tr.place_gridded(np.array([onset]), np.array([play]), np.zeros(n_bins, int), t)
+    run = np.full(400, np.nan)
+    run[b[kept]] = np.arange(n_bins)[kept]
+    per_tr = run[:399].reshape(-1, 3).mean(axis=1)
+    want = np.stack([per_tr[np.arange(15, 35) - d] for d in harness.fs_enc.DELAYS_TR], axis=1)
+    np.testing.assert_allclose(x, want, rtol=1e-6)
+
+
+def test_an_onset_past_half_a_bin_swaps_one_frame_of_each_volume(harness):
+    """Onset 6.3 s: the exact-onset rule starts each volume one frame later than the placed one."""
+    import numpy as np
+
+    rows = _timed_rows(onset=6.3, start=15, n=20).assign(play_s=60.0)
+    feats = _ramp(harness, 120)
+    placed, exact = harness.film_fir(rows, feats)[0], harness.film_fir(rows, feats, placed=False)[0]
+    np.testing.assert_allclose(exact - placed, 1.0)
+    same = _timed_rows(onset=6.2, start=15, n=20).assign(play_s=60.0)
+    np.testing.assert_array_equal(harness.film_fir(same, feats)[0], harness.film_fir(same, feats, placed=False)[0])
+
+
+def test_a_placed_read_may_end_with_the_partial_final_frame_and_no_later(harness):
+    """Onset 7.1 s is placed at 7.0, so volume i's last read (delay 3) ends at film time
+    1.5 i - 10. The final frame of a 45.42 s film is 45.0-45.5: volume 37 ends with it, volume
+    38 (47.0 s) is refused."""
+    from braintwill.ledger import Refusal
+
+    feats = _ramp(harness, 93)
+    ok = _timed_rows(onset=7.1, start=14, n=24).assign(play_s=45.42)
+    assert harness.film_fir(ok, feats)[0].shape == (24, len(harness.fs_enc.DELAYS_TR))
+    late = _timed_rows(onset=7.1, start=14, n=25).assign(play_s=45.42)
+    with pytest.raises((Refusal, ValueError)):
+        harness.film_fir(late, feats)
+
+
 def test_a_zero_lead_trim_is_the_rows_unchanged(harness):
     rows = _timed_rows()
     assert harness.trim_lead(rows, 0.0) is rows
