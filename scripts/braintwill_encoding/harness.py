@@ -1515,8 +1515,8 @@ COMMON_GROUP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 #: membership is a placeholder, not a decision, and their scores are not results.
 #: Film-only models offered as arm sources, never as read-(b) spaces (they have no TB
 #: counterpart; ``MODEL_TABLES``): model -> its films store table.
-FILM_ONLY_MODELS = {"motion": "movies_frames", "conversation": "movies_audio_frames",
-                    "speech_rate": "movies_audio_frames"}
+FILM_ONLY_MODELS = {"motion": "movies_frames", "moten": "movies_frames",
+                    "conversation": "movies_audio_frames", "speech_rate": "movies_audio_frames"}
 CTRL_SOURCE = re.compile(r"ctrl:([a-z0-9][a-z0-9_-]*)\.([a-z0-9][a-z0-9_-]*)(?:\.d(\d{3}))?")
 #: ``<arm>@d<NNN>``: the arm with its control set replaced by draw NNN.
 DRAW_ARM = re.compile(r"(.+)@d(\d{3})")
@@ -1596,25 +1596,29 @@ COMMON_ARMS.update({
 #: ``mr-<set>``, so ``stack --draws`` reads its matched-subspace control); attribution arms
 #: ``mr-<pool>-vgg19-<block>-members`` enter N_full's members as separately stacked sources: the V
 #: members in their fit-time coordinates (the pool's one-member sets ``m-<m>``), E as its harness
-#: sources (raw Contract B columns, prereg §2.2). The member lists must match the pool's
-#: ``mr-full`` declaration (``tests/test_braintwill_commonality.py`` checks it).
-READOUT_POOLS = ("r021",)
+#: sources (raw Contract B columns, prereg §2.2). ``READOUT_POOLS`` gives each pool's V and E
+#: members, which must match its ``mr-full`` declaration (``tests/test_braintwill_commonality.py``
+#: checks it).
 READOUT_BLOCKS = ("conv1_2", "conv2_2", "conv3_3", "conv4_3")
 READOUT_SETS = {"full": "mr-full", "strict": "mr-strict", "no-e": "mr-no-e"}
-READOUT_V = ("saliency", "emonet", "gist", "llstat", "depth", "faces_extent", "faces_layout", "resmem")
-READOUT_E = ("word-on", CUT_SPACE, "model:speech_rate.speech_rate_words", "model:onsets", "model:loudness",
-             "model:motion")
+_READOUT_E = ("word-on", CUT_SPACE, "model:speech_rate.speech_rate_words", "model:onsets", "model:loudness",
+              "model:motion")
+READOUT_POOLS: dict[str, dict[str, tuple[str, ...]]] = {
+    "r021": {"v": ("saliency", "emonet", "gist", "llstat", "depth", "faces_extent", "faces_layout", "resmem"),
+             "e": _READOUT_E},
+    "r030mr": {"v": ("saliency", "emonet", "gist", "llstat", "depth"), "e": _READOUT_E + ("model:moten",)},
+}
 
 
 def readout_arms(pool: str) -> dict[str, dict[str, tuple[str, ...]]]:
     """The settle-2(b) arms of one release control pool: 4 blocks x (3 sets + attribution)."""
-    arms = {}
+    arms, named = {}, READOUT_POOLS[pool]
     for b in READOUT_BLOCKS:
         opaque = (f"cache:vgg19.{b}",)
         for tag, name in READOUT_SETS.items():
             arms[f"mr-{pool}-vgg19-{b}-{tag}"] = {"opaque": opaque, "nameable": (f"ctrl:{pool}.{name}",)}
         arms[f"mr-{pool}-vgg19-{b}-members"] = {
-            "opaque": opaque, "members": tuple(f"ctrl:{pool}.m-{m}" for m in READOUT_V) + READOUT_E}
+            "opaque": opaque, "members": tuple(f"ctrl:{pool}.m-{m}" for m in named["v"]) + named["e"]}
     return arms
 
 

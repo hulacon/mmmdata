@@ -199,6 +199,19 @@ def test_r030_sets_partition_its_members_and_only_the_motion_set_draws_from_d(cd
     assert not sets["fr-embed"]["draws"]
 
 
+def test_r030mr_is_block_v_plus_the_e_sources_and_every_draw_reaches_the_whole_pool(cd):
+    decl = cd.check_pool("r030mr")
+    assert cd.pool_blocks(decl) == ("V",) and decl["release"] == cd.POOLS["r030"]["release"]
+    sets = {n: cd.set_spec(e) for n, e in decl["sets"].items()}
+    v = {s["members"][0] for n, s in sets.items() if n.startswith("m-")}
+    e = set(decl["extra"])
+    full, strict, no_e = (set(sets[n]["members"]) for n in ("mr-full", "mr-strict", "mr-no-e"))
+    assert v - full == {"clip", "dinov2", "ebind"}  # the opaque remainder: in the pool, never named
+    assert e < full and "store:movies_frames:moten" in strict and strict < full
+    assert no_e == full - e - {"llstat"}
+    assert all(sets[n]["within"] is None and sets[n]["draws"] for n in ("mr-full", "mr-strict", "mr-no-e"))
+
+
 def test_the_driver_imports_without_duckdb():
     """The build runs in the stimulus-feature env, which has no duckdb; films.py reaches mmmget,
     so nothing on that import path may need it."""
