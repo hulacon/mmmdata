@@ -2827,7 +2827,7 @@ SUB_PREFIX = "sub-"
 #: Where ``rescue.py project --subspaces`` writes a block's subspace coordinates on a corpus.
 SUBSPACE_PROJECTION = Path("subspaces") / "projection"
 #: A subspace object's name as psytwill ``space subspaces`` writes it: ``S``, ``U``, ``U:<m>``,
-#: and draws ``S@dNNN``, ``U@dNNN``, ``ref@dNNN``, ``S@<m>.dNNN``.
+#: and draws ``S@dNNN``, ``U@dNNN``, ``ref@dNNN``, ``S@<m>.dNNN``; ``speed_draws.py`` adds ``U@slow.dNNN``.
 SUB_OBJECT = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_.-]+)?(?:@(?:[A-Za-z0-9_.-]+\.)?d\d{3})?")
 
 
@@ -2873,6 +2873,34 @@ def read_subspace_projection(path: Path) -> tuple[pd.DataFrame, dict]:
     if "subspaces" not in meta:
         raise SystemExit(f"{meta_path} is a block projection's meta, not a subspace projection's")
     return w, meta
+
+
+def speed_draws_path(proj: Path) -> Path:
+    """Where ``speed_draws.py`` writes a subspace projection's speed-matched draws."""
+    return Path(proj).with_name(Path(proj).name.removesuffix(".parquet") + ".speed.parquet")
+
+
+def projection_stamp(proj: Path) -> dict:
+    s = Path(proj).stat()
+    return {"bytes": s.st_size, "mtime_ns": s.st_mtime_ns}
+
+
+def add_speed_draws(base: pd.DataFrame, meta: dict, proj: Path) -> tuple[pd.DataFrame, dict]:
+    """The projection with ``speed_draws.py``'s draws as further objects. Loud when the draws are
+    missing, were made from another version of the projection, or have other rows."""
+    path = speed_draws_path(proj)
+    if not path.exists():
+        raise SystemExit(f"{path} is missing; run speed_draws.py for this block")
+    side = json.loads(path.with_suffix(".json").read_text())
+    if side["projection_stamp"] != projection_stamp(proj):
+        raise SystemExit(f"{path} was made from another version of {proj}; rerun speed_draws.py")
+    extra = pd.read_parquet(path)
+    keys = ["stimulus_id", "time"]
+    if not extra[keys].reset_index(drop=True).equals(base[keys].reset_index(drop=True)):
+        raise SystemExit(f"{path}: its rows are not {proj}'s")
+    merged = pd.concat([base.reset_index(drop=True), extra.drop(columns=keys)], axis=1)
+    sub = meta["subspaces"]
+    return merged, {**meta, "subspaces": {**sub, "objects": {**sub["objects"], **side["objects"]}}}
 
 
 def subspace_columns(base: pd.DataFrame, obj: str, dim: int) -> list[str]:
@@ -2989,6 +3017,8 @@ def mark_dropped_volumes(register: dict, rows: pd.DataFrame, keep: dict[str, np.
 def subspace_label(paths: "Paths", block: str, obj: str, info: dict, proj: Path, mask_path: Path) -> dict:
     return {"space": subspace_space(block, obj), "block": block, "object": obj, "kind": info["kind"],
             "dim": info["dim"], "gate_passed": info.get("gate_passed"), "draw_of": info.get("draw_of"),
+            **({"speed_draws": str(speed_draws_path(proj)), "speed": info["speed"], "tilt": info["tilt"]}
+               if "tilt" in info else {}),
             "projection": str(proj), "projection_sidecar": json.loads(proj.with_suffix(".json").read_text()),
             "engine": "one band, primal ridge (himalaya RidgeCV; braintwill RidgeSpec.primal), read (b)'s spec",
             "modulators": ("the block source's placement (film_block_words for chunk-keyed blocks, "
@@ -2997,20 +3027,24 @@ def subspace_label(paths: "Paths", block: str, obj: str, info: dict, proj: Path,
 
 
 def subspace_setup(paths: "Paths", block: str, sub: str, lead_trim_s: float = 0.0,
-                   trim_final: bool = False, drop_undefined: bool = False) -> dict:
+                   trim_final: bool = False, drop_undefined: bool = False, speed_draws: bool = False) -> dict:
     """What every subspace object of ``block`` shares for ``sub``: the pool's rows after the films
     edge trims, the reliability mask, the masked register, the projection and its objects, and the
     film grid. A causal projection is undefined at each film's start, so it needs the lead trim.
 
     ``drop_undefined``: a frame undefined for any object is undefined for all (``mask_incomplete``),
     and volumes that read only such frames are dropped (``fit_rows``). ``rows`` keeps whole windows,
-    which the features are centred over."""
+    which the features are centred over.
+
+    ``speed_draws``: also the speed-matched draws ``speed_draws.py`` wrote beside the projection."""
     try:
         block_stream(block)
     except ValueError as exc:
         raise SystemExit(str(exc))
     proj = subspace_projection(paths.out, block, RESCUE_CORPUS["films"])
     base, meta = read_subspace_projection(proj)
+    if speed_draws:
+        base, meta = add_speed_draws(base, meta, proj)
     windows = fm.load_windows(paths.derivatives)
     rows = edge_trimmed(film_rows(windows, sub, paths.cleaned), lead_trim_s, trim_final)
     mask, mask_path = stack_mask(paths.out, sub)
@@ -3044,7 +3078,8 @@ def cmd_subspaces(args) -> None:
     cache = ScoreCache(paths.out)
     spec = subspace_spec()
     t0 = time.time()
-    st = subspace_setup(paths, args.block, args.sub, args.lead_trim_s, args.trim_final_frame, args.drop_undefined)
+    st = subspace_setup(paths, args.block, args.sub, args.lead_trim_s, args.trim_final_frame, args.drop_undefined,
+                        args.speed_draws)
     every = st["meta"]["subspaces"]["objects"]
     named = [spans_parent(every, x) if x in every else x for x in (args.objects or "").split(",") if x]
     objs = subspace_objects(st["meta"], named or None)
@@ -3174,6 +3209,11 @@ def add_drop_undefined_arg(p: argparse.ArgumentParser) -> None:
                         "frame), and drop the volumes that read only such frames; recorded in the register key")
 
 
+def add_speed_draws_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--speed-draws", action="store_true",
+                   help="include the speed-matched draws of U that speed_draws.py wrote beside the projection")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="verb", required=True)
@@ -3213,6 +3253,7 @@ def main() -> None:
     u.add_argument("--draws", type=int, help="without --objects: the first N draws of each kind only (default: all)")
     add_edge_trim_args(u)
     add_drop_undefined_arg(u)
+    add_speed_draws_arg(u)
     u.add_argument("--backend", default="numpy", help="the primal route runs on numpy only")
     e = sub.add_parser("equivalence")
     e.add_argument("--space", choices=list(fs_enc.FEATURE_SPACES), required=True)

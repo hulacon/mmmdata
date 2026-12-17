@@ -168,3 +168,149 @@ def test_volumes_reading_only_undefined_frames_are_dropped_and_windows_split(ss)
     assert reg != h.mark_dropped_volumes({}, rows, {"f": np.roll(keep, 1)})["undefined_volumes_dropped"]
     with pytest.raises(RuntimeError, match="no volume is left"):
         h.keep_volumes(rows, {"f": np.zeros(20, bool)})
+
+
+def _ar(rng, n, phi):
+    """Coordinates with their own AR(1) coefficient: larger is slower."""
+    e = rng.standard_normal((n, len(phi)))
+    for i in range(1, n):
+        e[i] = phi * e[i - 1] + np.sqrt(1 - phi ** 2) * e[i]
+    return e
+
+
+def _slow_table(rng, films=6, n=400):
+    """S (3 slow coordinates) and U (12, mostly faster) on films of a half-second grid."""
+    parts = []
+    for f in range(films):
+        x = np.hstack([_ar(rng, n, np.full(3, 0.85)), _ar(rng, n, np.linspace(0.3, 0.98, 12))])
+        cols = [f"S__{j:03d}" for j in range(3)] + [f"U__{j:03d}" for j in range(12)]
+        parts.append(pd.DataFrame(x, columns=cols).assign(stimulus_id=f"film-{f}", time=np.arange(n) * 0.5))
+    return pd.concat(parts, ignore_index=True)
+
+
+def _speed(x, ss, sd):
+    return sd.span_speed(*sd.speed_moments(x, np.repeat("f", len(x)), np.arange(len(x)) * 0.5, 0.5))
+
+
+@pytest.fixture(scope="module")
+def sd(ss):
+    import speed_draws
+
+    return speed_draws
+
+
+def test_speed_is_the_variance_an_hrf_leaves_and_ignores_the_basis(ss, sd):
+    rng = np.random.default_rng(1)
+    slow, fast = _ar(rng, 2000, np.full(4, 0.98)), _ar(rng, 2000, np.full(4, 0.2))
+    assert _speed(slow, ss, sd) > 0.6 > 0.2 > _speed(fast, ss, sd)
+    mix = np.hstack([slow, fast])
+    q = np.linalg.qr(rng.standard_normal((8, 8)))[0]
+    assert _speed(mix @ q, ss, sd) == pytest.approx(_speed(mix, ss, sd), abs=1e-10)
+    assert _speed(mix + 5.0, ss, sd) == pytest.approx(_speed(mix, ss, sd), abs=1e-10)  # film means do not count
+
+
+def test_speed_fills_no_undefined_frame_and_applies_the_trims(ss, sd):
+    rng = np.random.default_rng(2)
+    x = _ar(rng, 600, np.full(2, 0.9))
+    film, t = np.repeat("f", 600), np.arange(600) * 0.5
+    y = x.copy()
+    y[300] = np.nan
+    k = len(sd.hrf(0.5))
+    C, _ = sd.speed_moments(y, film, t, 0.5)
+    kept = np.r_[x[k - 1:300], x[301 + k - 1:]]
+    assert C == pytest.approx(np.cov(kept.T, bias=True))
+    y = x.copy()
+    y[:10], y[-1] = 1e6, 1e6
+    C, H = sd.speed_moments(y, film, t, 0.5, lead_s=5.0, trim_final=True)
+    ref = sd.speed_moments(x[10:-1], film[10:-1], t[10:-1], 0.5)
+    assert C == pytest.approx(ref[0]) and H == pytest.approx(ref[1])
+
+
+def test_draws_are_orthonormal_spans_of_u_at_s_speed(ss, sd):
+    base = _slow_table(np.random.default_rng(3))
+    base.loc[5, "U__000"] = np.nan
+    objs = {"S": {"kind": "shared", "dim": 3}, "U": {"kind": "unique-union", "dim": 12}}
+    table, out, speeds = sd.build(base, objs, 4, 5.0, True)
+    assert list(out) == [f"U@slow.d{r:03d}" for r in range(4)] and speeds["speed_S"] > speeds["speed_U"]
+    u = base[[f"U__{j:03d}" for j in range(12)]].to_numpy()
+    ok = np.isfinite(u).all(1)
+    seen = []
+    for name, o in out.items():
+        assert o["dim"] == 3 and o["draw_of"] == "U" and o["tilt"] > 0
+        assert o["speed"] == pytest.approx(speeds["speed_S"], abs=1e-3)
+        x = table[[f"{name}__{j:03d}" for j in range(3)]].to_numpy()
+        assert np.isnan(x[5]).all() and np.isfinite(x[ok]).all()
+        w = np.linalg.lstsq(u[ok], x[ok], rcond=None)[0]
+        assert u[ok] @ w == pytest.approx(x[ok]) and w.T @ w == pytest.approx(np.eye(3), abs=1e-8)
+        seen.append(w)
+        assert ss.h.SUB_OBJECT.fullmatch(name)
+    assert np.linalg.norm(seen[0].T @ seen[1], 2) < 0.9999
+    again = sd.build(base, objs, 1, 5.0, True)[0]
+    pd.testing.assert_frame_equal(again, table[again.columns])
+
+
+def test_a_speed_u_cannot_reach_is_an_error(ss, sd):
+    C, H = np.eye(4), np.diag([0.1, 0.2, 0.3, 0.4])
+    with pytest.raises(SystemExit, match="reaches speed"):
+        sd.matched_span(C, H, 2, 0.6, 0)
+    with pytest.raises(SystemExit, match="no span is left"):
+        sd.matched_span(C, H, 4, 0.25, 0)
+    w, b = sd.matched_span(C, H, 2, 0.2, 0)  # a faster target tilts the other way
+    assert sd.span_speed(C, H, w) == pytest.approx(0.2, abs=1e-3)
+
+
+def test_speed_draws_join_the_projection_they_were_made_from(ss, sd, tmp_path):
+    import json
+
+    proj = tmp_path / "movies_V.x.parquet"
+    base = _slow_table(np.random.default_rng(4), films=2)
+    base.to_parquet(proj)
+    meta = {"subspaces": {"objects": {"S": {"kind": "shared", "dim": 3}, "U": {"kind": "unique-union", "dim": 12}}}}
+    with pytest.raises(SystemExit, match="run speed_draws.py"):
+        ss.h.add_speed_draws(base, meta, proj)
+    table, out, _ = sd.build(base, meta["subspaces"]["objects"], 2, 0.0, False)
+    path = ss.h.speed_draws_path(proj)
+    table.to_parquet(path)
+    path.with_suffix(".json").write_text(json.dumps({"projection_stamp": ss.h.projection_stamp(proj), "objects": out}))
+    merged, m2 = ss.h.add_speed_draws(base, meta, proj)
+    assert set(m2["subspaces"]["objects"]) == {"S", "U", "U@slow.d000", "U@slow.d001"}
+    assert len(meta["subspaces"]["objects"]) == 2
+    pd.testing.assert_frame_equal(merged[base.columns], base)
+    assert ss.h.subspace_columns(merged, "U@slow.d001", 3)
+    with pytest.raises(SystemExit, match="its rows are not"):
+        ss.h.add_speed_draws(base.iloc[::-1], meta, proj)
+    path.with_suffix(".json").write_text(json.dumps({"projection_stamp": {"bytes": 1, "mtime_ns": 1}, "objects": out}))
+    with pytest.raises(SystemExit, match="another version"):
+        ss.h.add_speed_draws(base, meta, proj)
+
+
+def test_the_speed_matched_contrast_is_read_and_pooled_beside_the_first(ss):
+    from braintwill.encoding import draw_counts
+
+    rng = np.random.default_rng(5)
+    objs = _objects(n=3, members=(), empty=())
+    assert "delta_slow" not in ss.combinations(ss.plan(objs), {"S": True, "U": True})[0]
+    for r in range(2):
+        objs[f"U@slow.d{r:03d}"] = {"kind": "unique-union", "dim": 3, "draw_of": "U"}
+    with pytest.raises(SystemExit, match="2 speed-matched draws for 3"):
+        ss.plan(objs)
+    p = ss.plan(objs, 2)
+    combos, _ = ss.combinations(p, {"S": True, "U": True})
+    assert combos["delta_slow"] == {"S@d000": 0.5, "S@d001": 0.5, "U@slow.d000": -0.5, "U@slow.d001": -0.5}
+    assert combos["slow_vs_U"]["U@slow.d001"] == 0.5 and combos["slow_vs_U"]["U@d001"] == -0.5
+    rois = {"r1": np.arange(0, 20), "r2": np.arange(20, 40)}
+    cells = []
+    for sub in ("03", "04", "05"):
+        y = rng.standard_normal((1200, 40))
+        level = {"S": 0.6, "U@slow": 0.45, "U": 0.3, "ref": 0.3}
+        groups = {n: _sums(rng, y, np.full(40, level[n.split(".")[0] if "slow" in n else n.split("@")[0]]), 30) for n in objs}
+        got = ss.cell_stats(groups, rois, draw_counts(30, 200, 0), combos, 0.95)
+        v = {(g["read"], g["roi"]): g["value"] for g in got}
+        assert v[("delta_slow", "r1")] + v[("slow_vs_U", "r1")] == pytest.approx(v[("delta", "r1")])
+        d = pd.DataFrame(ss.draw_deltas(groups, rois, p))
+        assert d.groupby("roi")["delta_slow"].mean()["r1"] == pytest.approx(v[("delta_slow", "r1")])
+        cells += [{"block": "V.x", "sub": sub, **g} for g in got]
+    pooled = ss.pool(pd.DataFrame(cells), 0.90)
+    assert set(pooled["read"]) == {"delta", "delta_slow", "slow_vs_U"}
+    one = pooled[(pooled["read"] == "delta_slow") & (pooled["roi"] == "r1")].iloc[0]
+    assert one["above_zero"] and one["mean"] < pooled[(pooled["read"] == "delta") & (pooled["roi"] == "r1")]["mean"].iloc[0]
