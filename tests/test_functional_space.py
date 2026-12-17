@@ -1459,3 +1459,21 @@ def test_routes_under_different_placements_are_not_scored_together(tmp_path):
     for arm in ("psytwill", "tv"):
         with pytest.raises(ValueError, match="differ in frame placement"):
             srt.one_placement(job, srt.ARM_SPACES[arm])
+
+
+def test_a_per_network_model_saved_before_its_route_was_rebuilt_is_refused(tmp_path):
+    """Its saved crosses carry the old placement, whatever the rebuilt routes say."""
+    import json
+
+    import combined_pernet as cp
+    import encoding
+
+    srt = _load("score_route")
+    job = {"derivatives": tmp_path, "scenario": "primary", "pct": 0, "draw": 0, "target": "03"}
+    _stimulus_sidecar(tmp_path, "psytwill", frame_placement=encoding.FRAME_PLACEMENT)
+    d = cp.out_dir(tmp_path, "psytwill", "pernet", "primary", 0, 0, "03")
+    d.mkdir(parents=True)
+    (d / "combined.json").write_text(json.dumps({"pieces": {}}))
+    with pytest.raises(ValueError, match="Rerun combined-psytwill-pernet"):
+        srt.pernet_model(job, "psytwill", "pernet", ["04", "05"], 10)
+    srt.check_built_on_route({"frame_placement": encoding.FRAME_PLACEMENT}, job, "psytwill", "combined-psytwill")

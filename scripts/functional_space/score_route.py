@@ -405,6 +405,7 @@ def face_models(job: dict, template_subs: list[str], n: int, n_jobs: int, log=pr
     target = job["target"]
     cdir = cb.out_dir(job["derivatives"], space, job["scenario"], job["pct"], job["draw"], target)
     side = json.loads((cdir / "combined.json").read_text())
+    check_built_on_route(side, job, space, f"combined-{space}")
     specs = cb.job_blocks(job["derivatives"], job["parts"], job["windows"], space, job["scenario"], job["pct"],
                           job["draw"], target)
     names = [nm for nm, _, _ in specs]
@@ -637,6 +638,20 @@ def score_maps(models: dict, maps: dict, keys: list[tuple], keep: dict, networks
     return pd.DataFrame(rows)
 
 
+def check_built_on_route(side: dict, job: dict, space: str, what: str) -> None:
+    """Refuse a combined job's sidecar made from a stimulus route under another frame placement: its
+    saved crosses and tuned λ are stale once the route is rebuilt."""
+    import encoding as enc
+    import stimulus_route as sr
+
+    have = side.get("frame_placement", enc.EXACT_ONSET)
+    want = sr.route_placement(sr.out_dir(job["derivatives"], space, job["scenario"], job["pct"], job["draw"],
+                                         job["target"]))
+    if have != want:
+        raise ValueError(f"{what} was built on a stimulus-{space} route with frame placement {have!r}; the route "
+                         f"there now has {want!r}. Rerun {what}")
+
+
 def pernet_model(job: dict, space: str, model: str, template_subs: list[str], n: int) -> tuple[dict, dict]:
     """A ``combined_pernet.py`` model (segid or pernet): saved crosses, each piece at its own λ."""
     import cha
@@ -644,6 +659,7 @@ def pernet_model(job: dict, space: str, model: str, template_subs: list[str], n:
 
     d = cp.out_dir(job["derivatives"], space, model, job["scenario"], job["pct"], job["draw"], job["target"])
     side = json.loads((d / "combined.json").read_text())
+    check_built_on_route(side, job, space, f"combined-{space}-{model}")
     subs = [*template_subs, job["target"]]
     tfs = {}
     for s in subs:
@@ -673,7 +689,7 @@ def one_placement(job: dict, spaces: tuple[str, ...]) -> str:
                                              job["target"])) for sp in spaces}
     if len(set(got.values())) != 1:
         raise ValueError(f"stimulus routes differ in frame placement: {got}; rebuild the older one "
-                         "(stimulus_route.py fit, then combined.py)")
+                         "(stimulus_route.py fit, then combined.py and combined_pernet.py)")
     return got[spaces[0]]
 
 
@@ -1240,6 +1256,7 @@ def m4_route(job: dict, space: str, subs: list[str], n: int) -> tuple[dict, floa
     if space in (SPACE, "psytwill"):
         side = json.loads((cb.out_dir(job["derivatives"], space, job["scenario"], job["pct"], job["draw"], target)
                            / "combined.json").read_text())
+        check_built_on_route(side, job, space, f"combined-{space}")
         lam = float(side["selection"]["stimulus"]["lam"])
     else:
         side = json.loads((out_dir(job["derivatives"], job["scenario"], job["pct"], job["draw"], target)
