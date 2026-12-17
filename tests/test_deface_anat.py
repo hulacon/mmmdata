@@ -340,9 +340,10 @@ def test_audit_freesurfer_flags_an_unknown_whole_head_volume(tmp_path):
 # --------------------------------------------------------------------------- #
 # reports                                                                     #
 # --------------------------------------------------------------------------- #
-def test_report_files_selects_anat_renderers_only(tmp_path):
+@pytest.mark.parametrize("tree", ["mriqc", "mriqc_v1"])
+def test_report_files_selects_anat_renderers_only(tmp_path, tree):
     r = _roots(tmp_path)
-    mriqc = r.deriv / "mriqc"
+    mriqc = r.deriv / tree
     mriqc.mkdir(parents=True)
     for n in ("sub-01_ses-01_acq-MPR_run-01_T1w.html", "sub-01_ses-01_acq-SPC_T2w.html", "group_T1w.html",
               "sub-01_ses-02_task-rest_bold.html"):
