@@ -2,6 +2,7 @@
 """
 mmmview.py — one path into the dataset in, the right interactive view out.
 
+    mmmview [DIR]
     mmmview PATH [--no-open] [--out-dir DIR] [--underlay NII | --mesh SURF]
                  [--surf inflated|pial|white] [--r2-floor F] [--force]
                  [--films-dir DIR]
@@ -11,6 +12,14 @@ mmmview.py — one path into the dataset in, the right interactive view out.
     mmmview stimfeat tb [SUB [SES [RUN]]]
     mmmview check PATH [--strict] [--format text|json|github]
     mmmview serve | reap ...
+
+`mmmview DIR` opens a page about any folder that is not itself one view: what
+it holds, its subfolders, which file exists for which run, tables with their
+column meanings, pictures and sound, and a "view" link on each map. With no
+DIR it starts at the top of the dataset. The pages are live, written as you
+ask for them by a server that runs until Ctrl-C; the link carries a random
+key, because other users of a shared machine can reach its ports. Without a
+terminal, or with --no-open, a static list of the folder is written instead.
 
 The label verbs (glm, prf, stimfeat) open results by name rather than by
 path, and each lists what exists when called with fewer labels. A label
@@ -93,7 +102,9 @@ recreated in the viewer per family and never written to disk (decided
 table in build_brain_viewer.py.
 
 Bundles are findings: they land in <sub-##>/viz/ beside the data, never in a
-repo. A second call on unchanged inputs reuses the bundle (a sha256 key over
+repo. Views of raw data, of stimuli, of a shared copy of the dataset, and of
+anything in a folder you cannot write to land in your own cache instead
+(MMMVIEW_CACHE_DIR, else ~/.cache/mmmview), which can be deleted at any time. A second call on unchanged inputs reuses the bundle (a sha256 key over
 the inputs and profile is written into the provenance note). A viz dir
 holding more than one bundle also gets a data-free index.html — a pulldown
 over every bundle present, shown in an iframe — regenerated from the
@@ -111,6 +122,8 @@ paths.bids_project_dir, paths.stimfeat_env.
 """
 
 import argparse
+import csv
+import dataclasses
 import datetime
 import errno
 import functools
@@ -120,11 +133,13 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from dataclasses import dataclass, field
 from html import escape as _escape
@@ -134,6 +149,8 @@ import numpy as np
 
 # A top-level module beside the packages it uses: installed, they are on the
 # path; run as a file (bin/mmmview), Python puts this directory first.
+from folderview import page as folderpage
+from folderview.server import Access
 from neuroimaging import viewer
 from neuroimaging.constants import default_variant
 from neuroimaging.fmriprep_names import SUFFIXES
@@ -149,6 +166,7 @@ PROFILE_VERSION = 4       # bump when a display profile or the viewer page
 
 HEMIS = {"L": "lh", "R": "rh"}
 MAP_EXTS = (".nii.gz", ".nii")
+CIFTI_EXTS = (".dscalar.nii", ".dtseries.nii", ".dlabel.nii")
 SURF_EXTS = (".shape.gii", ".func.gii")
 FEATURE_EXTS = (".csv", ".parquet")
 TABLE_SUFFIXES = ("_events.tsv", "_beh.tsv")
@@ -257,6 +275,10 @@ def classify(path):
     if not path.exists():
         raise Unplaceable(f"no such file: {path}")
     name = path.name
+    if name.endswith(CIFTI_EXTS):
+        raise Unplaceable(f"{name} is CIFTI (surface and volume together), "
+                          "which mmmview does not draw; Connectome Workbench "
+                          "(wb_view) does")
     if name.endswith(MAP_EXTS):
         return [_classify_map(path)]
     if name.endswith(SURF_EXTS):
@@ -317,7 +339,7 @@ def _classify_dir(path):
     for p in sorted(path.iterdir()):
         if not p.is_file() or "_desc-viewer" in p.name:
             continue
-        if p.name.endswith(MAP_EXTS):
+        if p.name.endswith(MAP_EXTS) and not p.name.endswith(CIFTI_EXTS):
             t = _classify_map(p)
             # entity-less volumes cannot be grouped; a template's label
             # maps (tpl-*_dseg) can — the template T1w beside them is
@@ -505,6 +527,29 @@ def load_roots(deriv_override=None):
                  bids / "inventory" / "catalog.duckdb")
 
 
+SHARE_MARKS = (".mmmdata-share", "SHARE_VERSION.json")
+
+
+def share_root(path):
+    """The top of the shared copy *path* is in, or None."""
+    path = Path(os.path.abspath(path))
+    for d in (path, *path.parents):
+        if any((d / m).is_file() for m in SHARE_MARKS):
+            return d
+    return None
+
+
+def roots_for(path, deriv_override=None):
+    """Roots for a path: the shared copy it is in, so that a view of a copy
+    never reads the configured dataset, else the configured roots."""
+    roots = load_roots(deriv_override)
+    share = None if deriv_override else share_root(path)
+    if share is None:
+        return roots
+    return dataclasses.replace(roots, bids=share, deriv=share / "derivatives",
+                               catalog_db=share / "inventory" / "catalog.duckdb")
+
+
 @dataclass
 class Opts:
     underlay: str = None
@@ -514,6 +559,7 @@ class Opts:
     out_dir: str = None
     force: bool = False
     films_dir: str = None          # movies: per-film media tree override
+    hash_inputs: bool = True       # False: names only (is there a view to offer?)
 
 
 @dataclass
@@ -527,6 +573,7 @@ class Plan:
     messages: list = field(default_factory=list)
     key: str = ""                  # idempotence key (bundles)
     notes: str = ""
+    shipped: Path = None           # this view as it came with a read-only copy
 
 
 # display profiles — the table Ben asked to live in the dispatcher.
@@ -854,6 +901,72 @@ def viz_dir_for(path):
     return start / "viz"
 
 
+def _viz_of(target):
+    """The viz dir a target's view belongs in, beside its data."""
+    if target.kind == "movies":
+        return target.maps[0].parent.parent / "movies" / "viz" / "timeline"
+    if target.kind == "features":
+        return viz_dir_for(target.maps[0])
+    return viz_dir_for(target.source)
+
+
+def _under(path, root):
+    """Is *path* inside *root*? By name first, then with symlinks resolved."""
+    path, root = Path(os.path.abspath(path)), Path(os.path.abspath(root))
+    return (root in (path, *path.parents)
+            or root.resolve() in (path.resolve(), *path.resolve().parents))
+
+
+#: the dataset's inputs, at its root: no tool adds files to these
+INPUT_DIRS = ("sub-*", "stimuli", "phenotype")
+
+
+def is_input(path, roots):
+    return any(_under(path, top) for d in INPUT_DIRS
+               for top in Path(roots.bids).glob(d))
+
+
+def may_write(viz, roots):
+    """May a view be built in this viz dir? Not in a shared copy (its files
+    are hard links into the lab's tree, or a download that should stay as it
+    was), not among raw data or stimuli, and not where this user cannot."""
+    if share_root(viz) is not None:
+        return False
+    if is_input(viz, roots):
+        return False
+    d = viz
+    while not d.exists() and d != d.parent:
+        d = d.parent
+    return os.access(d, os.W_OK)
+
+
+def cache_dir():
+    """Views that may not be written beside their data. Private: they hold
+    the participant's images."""
+    base = os.environ.get("MMMVIEW_CACHE_DIR")
+    if base:
+        return Path(os.path.abspath(base))
+    return (Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+            / "mmmview")
+
+
+def make_cache():
+    """Create the cache, readable by its owner only. A folder that is there
+    already keeps the permissions its owner gave it."""
+    d = cache_dir()
+    if not d.exists():
+        d.parent.mkdir(parents=True, exist_ok=True)
+        d.mkdir(mode=0o700, exist_ok=True)
+
+
+def cache_for(viz):
+    """The cache's stand-in for a viz dir, one per absolute path."""
+    viz = Path(os.path.abspath(viz))
+    tag = hashlib.sha256(str(viz).encode()).hexdigest()[:10]
+    owner = viz.parent.name or "root"
+    return cache_dir() / f"{owner}-{tag}"
+
+
 def bundle_name(entities, suffix):
     # desc- belongs to the viewer marker, so a desc every map shares (one
     # map, or a `mmmview glm` selection) is kept as srcdesc-: dropping it
@@ -891,6 +1004,8 @@ def _sha(path):
 
 
 def _key(inputs, display, opts):
+    if not opts.hash_inputs:
+        return ""
     h = hashlib.sha256()
     h.update(f"v{PROFILE_VERSION}".encode())
     for p in sorted(str(p) for p in inputs if p):
@@ -908,6 +1023,29 @@ def resolve(target, roots, opts=None):
     """Turn a Target into a Plan: where the underlay/mesh/command comes from,
     which profile each map gets, and where the output lands."""
     opts = opts or Opts()
+    if opts.out_dir:
+        return _resolve(target, roots, opts)
+    viz = _viz_of(target)
+    if may_write(viz, roots):
+        return _resolve(target, roots, opts)
+    cache = cache_for(viz)
+    plan = _resolve(target, roots, dataclasses.replace(opts, out_dir=str(cache)))
+    shipped = viz / plan.out.relative_to(cache)
+    plan.shipped = shipped if shipped.is_file() else None
+    return plan
+
+
+#: images that are a picture in themselves, not a measurement to lay over one
+PICTURES = ("T1w", "T2w", "FLAIR", "sbref", "boldref", "epi", "magnitude",
+            "magnitude1", "magnitude2")
+
+
+def _is_picture(target, opts):
+    return (target.kind == "volume" and len(target.maps) == 1
+            and target.suffix in PICTURES and not opts.underlay)
+
+
+def _resolve(target, roots, opts):
     if target.kind == "features":
         return _resolve_features(target, roots, opts)
     if target.kind == "movies":
@@ -933,6 +1071,13 @@ def resolve(target, roots, opts=None):
     messages = [e["message"] for e in display if e["message"]]
     inputs = {"maps": list(target.maps)}
     sub = target.entities.get("sub", "?")
+    if _is_picture(target, opts):
+        image = target.maps[0]
+        title = " ".join(x for x in (f"sub-{sub}", _title_bits(target),
+                                     target.entities.get("space")) if x)
+        key = _key([image], [], opts)
+        return Plan("volume", out, title, {"maps": [], "underlay": image},
+                    key=key, notes=_provenance([image], [], key, opts))
     tpl = None if "sub" in target.entities else target.entities.get("tpl")
     if target.kind == "volume":
         if opts.underlay:
@@ -1119,8 +1264,9 @@ def _resolve_results(target, opts):
     h.update(hashlib.sha256(REFRESH_WIDGET.encode()).hexdigest().encode())
     for p in sorted(str(p) for p in inputs.values()):
         h.update(p.encode())
-        h.update(_sha(p).encode())
-    key = h.hexdigest()
+        if opts.hash_inputs:
+            h.update(_sha(p).encode())
+    key = h.hexdigest() if opts.hash_inputs else ""
     notes = "\n".join(
         [f"built {datetime.date.today().isoformat()} by "
          "mmmdata/src/python/mmmview.py (workbench mmmview-browse, increment 6)",
@@ -1364,8 +1510,12 @@ def render(plan, force=False, progress=False):
     """Build the plan's output. Returns (out_path, built) where built is
     False when an up-to-date output was reused. *progress* shows a live line
     while an external renderer runs; the server never asks for it."""
+    if plan.shipped is not None and not force:
+        return plan.shipped, False
     if not force and is_current(plan):
         return plan.out, False
+    if _under(plan.out, cache_dir()):
+        make_cache()
     plan.out.parent.mkdir(parents=True, exist_ok=True)
     for out in _outputs(plan):
         detach(out)
@@ -1409,9 +1559,9 @@ def render(plan, force=False, progress=False):
                 {"path": plan.inputs["underlay"], "label": "underlay"},
                 overlays, plan.out, title=plan.title, notes=plan.notes,
                 overlay_title=axes[0], variant_title=axes[1],
-                coord_label=coord_label(
-                    parse_entities(plan.display[0]["map"].name)[0])
-                if plan.display else None)
+                coord_label=coord_label(parse_entities(
+                    (plan.display[0]["map"] if plan.display
+                     else plan.inputs["underlay"]).name)[0]))
         else:
             layers = []
             if plan.inputs.get("curv"):
@@ -1637,9 +1787,14 @@ def write_index(viz_dir):
                         f'<option value="{a["name"]}">{a["label"]} — '
                         f'{_agent_caption(a)}</option>' for a in agents)
                     + "\n</optgroup>")
-    html = (_INDEX_TEMPLATE.replace("__TITLE__", viz_dir.parent.name)
+    # a cached view is checked each time it is opened, and its index is not
+    # beside the data the Refresh widget would look for
+    cached = _under(viz_dir, cache_dir())
+    title = viz_dir.name.rpartition("-")[0] if cached else viz_dir.parent.name
+    html = (_INDEX_TEMPLATE.replace("__TITLE__", title)
                            .replace("__OPTIONS__", options)
-                           .replace("__FRESH__", REFRESH_WIDGET))
+                           .replace("__FRESH__",
+                                    "" if cached else REFRESH_WIDGET))
     idx = viz_dir / "index.html"
     if not idx.exists() or idx.read_text() != html:
         detach(idx)
@@ -2024,8 +2179,12 @@ def write_browse(directory, roots, opts=None):
     directory = Path(directory)
     model = browse_model(directory, roots, opts)
     viz = viz_dir_for(directory)
+    if not may_write(viz, roots):
+        viz = cache_for(viz)
     html = render_browse(model, lambda p: os.path.relpath(p, viz))
     page = viz / BROWSE_PAGE
+    if _under(viz, cache_dir()):
+        make_cache()
     if not page.exists() or page.read_text() != html:
         page.parent.mkdir(parents=True, exist_ok=True)
         detach(page)
@@ -2074,24 +2233,207 @@ OPEN_HINT = ("nothing here can open a browser (no $BROWSER, no $DISPLAY). "
 
 
 # ---------------------------------------------------------------------------
-# serve mode — the same browse model, generated per request, with live
-# build links and Range support (Chrome media elements stall without 206s)
+# what a folder page offers: decided from names and headers, never from data
+# ---------------------------------------------------------------------------
+
+#: a page embeds its maps, and a browser tab cannot hold a whole run. Bytes of
+#: 32-bit voxels, for one file and for every map of a folder together.
+VIEW_MAX_BYTES = 150_000_000
+VIEW_MAX_FOLDER_BYTES = 200_000_000
+
+
+@functools.lru_cache(maxsize=65536)
+def _map_bytes(path, mtime, size):
+    """What one map costs a page. A NIfTI says in its header; GIFTI has none
+    and nibabel would parse all of it, so the file's own size stands in."""
+    if not path.endswith(MAP_EXTS):
+        return size
+    import nibabel as nib
+    try:
+        return 4 * int(np.prod(nib.load(path).shape, dtype=np.int64))
+    except Exception:       # not an image nibabel reads: let the build say so
+        return 0
+
+
+def view_bytes(target):
+    if target.kind not in ("volume", "surface"):
+        return 0
+    return sum(_map_bytes(str(m), st.st_mtime_ns, st.st_size)
+               for m, st in ((m, m.stat()) for m in target.maps))
+
+
+def read_headers(folder):
+    """Open a folder's images, tables and sidecars at once: each first read
+    is a wait on the disk (40 ms on a cluster file system), and the page
+    needs the start of most of them."""
+    files = [p for p in Path(folder).iterdir() if p.name.endswith(
+        MAP_EXTS + (".json", ".tsv", ".csv"))][:2 * folderpage.MANY]
+
+    def read(p):
+        try:
+            if p.name.endswith(MAP_EXTS) and not p.name.endswith(CIFTI_EXTS):
+                st = p.stat()
+                _map_bytes(str(p), st.st_mtime_ns, st.st_size)
+            else:
+                with open(p, "rb") as f:
+                    f.read(4096)
+        except OSError:
+            pass                    # the page says what it could not read
+    if len(files) > 4:
+        with ThreadPoolExecutor(16) as pool:
+            list(pool.map(read, files))
+
+
+def too_large(targets):
+    total = [view_bytes(t) for t in targets]
+    one = max((t / len(x.maps) for t, x in zip(total, targets)), default=0)
+    return one > VIEW_MAX_BYTES or sum(total) > VIEW_MAX_FOLDER_BYTES
+
+
+def view_targets(path):
+    """The targets behind a view link: classify, plus the film timeline for
+    the films' own folder."""
+    try:
+        return classify(path)
+    except Unplaceable:
+        timeline = timeline_target(path) if Path(path).is_dir() else None
+        if timeline is None:
+            raise
+        return [timeline]
+
+
+def ready_output(plan):
+    """A view that exists already, as shipped or built earlier, or None."""
+    if plan.shipped is not None:
+        return plan.shipped
+    return plan.out if plan.out.is_file() else None
+
+
+#: aud2psy models whose tables `aud2psy viz browse` has no panel for. Remove
+#: one when aud2psy learns to draw it.
+AUD2PSY_UNDRAWN = ("conversation", "ebind_audio", "speech_rate")
+
+
+def _aud2psy_draws(table):
+    """aud2psy draws per-frame and transcript tables, not lists of events
+    (beats, speaker turns, words)."""
+    stem = split_name(Path(table).name)[0]
+    model, _, grain = stem.rpartition("_")
+    return (grain in ("frames", "transcript")
+            and model not in AUD2PSY_UNDRAWN)
+
+
+def can_build(plan):
+    """Could this machine build the view? The stimulus dashboards need their
+    own tools, and the film timeline's links only work beside the films."""
+    if plan.renderer == "movies" and _under(plan.out, cache_dir()):
+        return False
+    if plan.renderer not in ("features", "movies"):
+        return True
+    if (Path(plan.command[0]).name == "aud2psy"
+            and not _aud2psy_draws(plan.command[3])):
+        return False
+    return shutil.which(plan.command[0]) is not None
+
+
+def offered_plans(path, roots, opts):
+    """Plans for everything *path* can show, or [] when any part cannot be
+    placed, is too large for a page, or needs a tool that is not here."""
+    opts = dataclasses.replace(opts, hash_inputs=False)
+    try:
+        targets = view_targets(path)
+        if too_large(targets):
+            return []
+        plans = [resolve(t, roots, opts) for t in targets]
+    except (Unplaceable, OSError, ValueError):
+        return []
+    ok = all(ready_output(p) or can_build(p) for p in plans)
+    return plans if ok else []
+
+
+def folder_note(path, roots):
+    """Why a folder of images opens as a folder page rather than as one view
+    of them all, or None."""
+    if is_input(path, roots):
+        return "raw data and stimuli open as a folder page"
+    try:
+        targets = classify(path)
+    except Unplaceable:
+        return None
+    if too_large(targets):
+        return "these images are too large to show together; here is the folder"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# serve mode — folder pages (folderview) generated per request, with build
+# links and Range support (Chrome media elements stall without 206s)
 # ---------------------------------------------------------------------------
 
 BUILD_PATH = "/__build"
 STATUS_PATH = "/__status"
 REFRESH_PATH = "/__refresh"
+TABLE_PATH = "/__table"
+CACHE_PATH = "/__cache"          # cache_dir(), addressed inside the server
+DEFAULT_PORT = 8471
+LIVE_NOTE = "<!-- generated for this request by mmmview -->"
 
 
 class _BrowseHandler(SimpleHTTPRequestHandler):
-    """Serves the dataset tree: directories as browse pages generated in
+    """Serves the dataset tree: directories as folder pages generated in
     memory (never written, so never stale), files with Range support."""
 
+    # an H.264 .mov plays in every browser when it is called mp4
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map,
-                      ".m4a": "audio/mp4"}
+                      ".m4a": "audio/mp4", ".mov": "video/mp4",
+                      **dict.fromkeys(("", ".md", ".log", ".toml", ".bval",
+                                       ".bvec"), "text/plain; charset=utf-8")}
+
+    def log_request(self, code="-", size="-"):
+        if not self.server.mmm_quiet:
+            super().log_request(code, size)
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("mmmview serve: %s\n" % (fmt % args))
+        line = re.sub(r"([?&]key=)[^&\s\"]+", r"\1...", fmt % args)
+        sys.stderr.write(f"mmmview serve: {line}\n")
+
+    # -- access: every method passes here before it is routed ----------------
+
+    def parse_request(self):
+        return super().parse_request() and self.admit()
+
+    def admit(self):
+        access = self.server.mmm_access
+        if access is None or access.has_cookie(self.headers.get("Cookie")):
+            return True
+        clean = access.redeem(self.path) if self.command == "GET" else None
+        if clean is not None:
+            self.send_response(303)
+            self.send_header("Set-Cookie", access.cookie)
+            self.send_header("Location", clean)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        self.send_html(403, folderpage.message_page(
+            "This page needs its link",
+            "Open the full link that mmmview printed in the terminal. It "
+            "changes each time mmmview starts."))
+        return False
+
+    def end_headers(self):
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        super().end_headers()
+
+    def send_html(self, status, html):
+        body = html.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     # -- path validation, on every request ----------------------------------
 
@@ -2104,6 +2446,9 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
         if ".." in Path(rel).parts:
             return None, "path traversal is refused"
         root = Path(self.server.mmm_root)
+        cache = CACHE_PATH.lstrip("/") + "/"
+        if rel.startswith(cache):
+            root, rel = cache_dir(), rel[len(cache):]
         full = Path(os.path.normpath(str(root / rel))) if rel else root
         if full != root and root not in full.parents:
             return None, "outside the served root"
@@ -2115,16 +2460,76 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
 
     def url_for(self, path):
         """URL path for a file inside the served tree ('' when outside)."""
-        root = Path(self.server.mmm_root)
-        try:
-            rel = Path(path).relative_to(root)
-        except ValueError:
-            return ""
-        return "/" + urllib.parse.quote(str(rel))
+        for root, top in ((Path(self.server.mmm_root), "/"),
+                          (cache_dir(), CACHE_PATH + "/")):
+            try:
+                rel = Path(path).relative_to(root)
+            except ValueError:
+                continue
+            return top + ("" if str(rel) == "." else
+                          urllib.parse.quote(str(rel)))
+        return ""
+
+    def _query_url(self, endpoint, path):
+        url = self.url_for(path)
+        if not url:
+            return ""               # outside the served tree
+        rel = urllib.parse.unquote(url).lstrip("/") or "."
+        return f"{endpoint}?path={urllib.parse.quote(rel)}"
 
     def build_url_for(self, path):
-        rel = self.url_for(path).lstrip("/")
-        return f"{BUILD_PATH}?path={rel}" if rel else ""
+        return self._query_url(BUILD_PATH, path)
+
+    def table_url_for(self, path):
+        return self._query_url(TABLE_PATH, path)
+
+    def view_url_for(self, path):
+        """A link to one file's view, or "" when there is none to offer."""
+        if not str(path).endswith(MAP_EXTS + SURF_EXTS + FEATURE_EXTS
+                                  + (RESULT_SPEC_EXT,)):
+            return ""
+        plans = offered_plans(path, self.server.mmm_roots,
+                              self.server.mmm_opts)
+        return self.build_url_for(path) if plans else ""
+
+    def folder_views_for(self, path):
+        """[(label, URL)] for the folder as a whole: one view of all its
+        maps, and the views already in its viz dir."""
+        roots, out, linked = self.server.mmm_roots, [], set()
+        plans = ([] if is_input(path, roots)
+                 else offered_plans(path, roots, self.server.mmm_opts))
+        if plans:
+            kind = plans[0].renderer
+            n = sum(len(p.inputs.get("maps") or ()) for p in plans)
+            label = {"movies": "View the film timeline",
+                     "results": "View the charts"}.get(
+                         kind, f"View all {n} maps together" if n > 1
+                         else "View the map")
+            ready = [ready_output(p) for p in plans]
+            linked |= {str(r) for r in ready if r}
+            out.append((label, self.build_url_for(path)))
+        viz = Path(path) / "viz"
+        if viz.is_dir():
+            built = sorted(p for p in viz.glob("*.html")
+                           if "_desc-viewer" in p.name or AGENT_MARK in p.name)
+            index = viz / "index.html"
+            if index.is_file() and len(built) > 1:
+                out.append((f"{len(built)} views built earlier",
+                            self.url_for(index)))
+            else:
+                out += [(_index_label(p.name), self.url_for(p))
+                        for p in built if str(p) not in linked]
+        return out
+
+    def site(self):
+        return folderpage.Site(
+            self.server.mmm_root, self.server.mmm_roots, self.url_for,
+            self.table_url_for, self.view_url_for, self.folder_views_for,
+            self.server.mmm_totals)
+
+    def translate_path(self, path):
+        full, _ = self.safe_path(urllib.parse.urlsplit(path).path)
+        return str(full) if full else os.devnull
 
     # -- routing ------------------------------------------------------------
 
@@ -2132,6 +2537,8 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
         split = urllib.parse.urlsplit(self.path)
         if split.path == BUILD_PATH:
             return self.serve_build(split.query)
+        if split.path == TABLE_PATH:
+            return self.serve_table(split.query)
         if split.path == STATUS_PATH:
             return self.serve_status(split.query)
         if split.path == REFRESH_PATH:
@@ -2143,45 +2550,86 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
             return self.serve_dir(path)
         return super().do_GET()
 
+    def do_HEAD(self):
+        path, reason = self.safe_path(urllib.parse.urlsplit(self.path).path)
+        if reason:
+            return self.send_error(403, reason)
+        if path.is_dir():
+            return self.send_html(200, "")
+        return super().do_HEAD()
+
     def serve_dir(self, path):
-        """A directory that classifies goes to its bundle (building it if
-        absent, through the same endpoint the links use); anything else
-        renders the browse model live."""
-        plans = self._plans(path)
-        if plans:
-            target = self._existing_output(path, plans)
-            return self.redirect(target or self.build_url_for(path))
-        model = browse_model(path, self.server.mmm_roots,
-                             self.server.mmm_opts)
-        body = render_browse(model, self.url_for,
-                             build_link=self.build_url_for,
-                             dir_link=self.url_for,
-                             served=True).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            read_headers(path)
+            html = folderpage.folder_page(path, self.site(),
+                                          BROWSE_SIGNATURE + LIVE_NOTE)
+        except PermissionError:
+            return self.send_html(403, folderpage.message_page(
+                "You cannot read this folder",
+                f"{path} is not readable from your account.",
+                self.url_for(path.parent)))
+        return self.send_html(200, html)
+
+    def serve_table(self, query):
+        q = urllib.parse.parse_qs(query)
+        path, reason = self.safe_path("/" + urllib.parse.quote(
+            (q.get("path") or [""])[0]))
+        if reason:
+            return self.send_error(403, reason)
+        if not path.is_file() or not path.name.lower().endswith(
+                folderpage.TABLES):
+            return self.send_error(404, "not a table")
+        try:
+            start = int((q.get("start") or ["0"])[0])
+            html = folderpage.table_page(path, start, self.site())
+        except (OSError, ValueError, csv.Error) as exc:
+            return self.send_html(422, folderpage.message_page(
+                "This table could not be read", str(exc),
+                self.url_for(path.parent)))
+        return self.send_html(200, html)
 
     def serve_build(self, query):
         rel = (urllib.parse.parse_qs(query).get("path") or [""])[0]
-        path, reason = self.safe_path("/" + rel)
+        path, reason = self.safe_path("/" + urllib.parse.quote(rel))
         if reason:
             return self.send_error(403, reason)
+        back = self.url_for(path if path.is_dir() else path.parent)
         try:
-            targets = classify(path)
-            outs = []
-            for t in targets:
-                plan = resolve(t, self.server.mmm_roots, self.server.mmm_opts)
-                out, _ = render(plan)
-                outs.append(out)
+            targets = view_targets(path)
+            if too_large(targets):
+                raise Unplaceable(
+                    "This is too large to show in a browser. Load it in "
+                    "Python, or open it in a desktop viewer.")
+            outs, plans = [], []
+            with self.server.mmm_refresh_lock:
+                for t in targets:
+                    plan = resolve(t, self.server.mmm_roots,
+                                   self.server.mmm_opts)
+                    if not can_build(plan) and not ready_output(plan):
+                        tool = Path(plan.command[0]).name
+                        raise Unplaceable(
+                            f"This view needs {tool}, which is not installed "
+                            "here." if shutil.which(plan.command[0]) is None
+                            else f"{tool} cannot draw this file here.")
+                    out, _ = render(plan)
+                    outs.append(out)
+                    plans.append(plan)
+                # an index only where several views landed: never in a copy
+                # that shipped with its own
+                index = None
+                for d in sorted({p.out.parent for p, o in zip(plans, outs)
+                                 if o == p.out and p.renderer != "movies"}):
+                    index = write_index(d) or index
         except (Unplaceable, RenderError) as exc:
             # 422: the request was well formed, the thing it names cannot be
             # built. Never a traceback page.
-            return self.send_error(422, str(exc).splitlines()[0])
-        for d in sorted({o.parent for o in outs}):
-            write_index(d)
+            return self.send_html(422, folderpage.message_page(
+                "This view could not be built",
+                # a tool's own words come last, after the command that ran it
+                str(exc).strip().splitlines()[-1], back))
         url = self.url_for(outs[0]) if outs else ""
+        if len(outs) > 1 and index:
+            url = f"{self.url_for(index)}#{urllib.parse.quote(outs[0].name)}"
         if not url:
             return self.send_error(422, f"{path} built outside the served "
                                         "root; open it directly")
@@ -2240,23 +2688,6 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _plans(self, path):
-        try:
-            return [resolve(t, self.server.mmm_roots, self.server.mmm_opts)
-                    for t in classify(path)]
-        except Unplaceable:
-            return []
-
-    def _existing_output(self, path, plans):
-        """The URL to send a classifiable directory to, or '' when nothing
-        is built yet."""
-        idx = viz_dir_for(path) / "index.html"
-        if len(plans) > 1 and idx.exists():
-            return self.url_for(idx)
-        if all(p.out.exists() for p in plans):
-            return self.url_for(plans[0].out)
-        return ""
-
     # -- files: Range, ported from the stimfeat-viewer prototype ------------
 
     def send_head(self):
@@ -2299,34 +2730,108 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
             left -= len(chunk)
 
 
-def make_server(root, roots, opts, bind="127.0.0.1", port=8471):
-    """A server over *root*. Separate from serve_main so tests can drive it
-    on an ephemeral port."""
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # a browser that scrolls past an image hangs up on it: not an error
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
+def make_server(root, roots, opts, bind="127.0.0.1", port=DEFAULT_PORT,
+                access=None, quiet=False):
+    """A server over *root*. Separate from the commands so tests can drive it
+    on an ephemeral port. The commands always pass an *access* key: without
+    one, anyone who can reach the port can read the tree."""
     root = Path(os.path.abspath(str(root)))
     handler = functools.partial(_BrowseHandler, directory=str(root))
-    srv = ThreadingHTTPServer((bind, port), handler)
+    srv = _Server((bind, port), handler)
     srv.mmm_root, srv.mmm_roots, srv.mmm_opts = root, roots, opts
-    srv.mmm_refresh_lock = threading.Lock()   # one rebuild at a time
+    srv.mmm_access, srv.mmm_quiet = access, quiet
+    srv.mmm_totals = folderpage.Totals(root)
+    srv.mmm_refresh_lock = threading.Lock()   # one build at a time
     return srv
+
+
+def _run_server(srv, bind, path="/", no_open=False):
+    """Print the link, open it, and serve until Ctrl-C."""
+    srv.mmm_totals.warm()
+    port = srv.server_address[1]
+    access = srv.mmm_access
+    base = f"http://{bind}:{port}{path}"
+    print(f"serving {srv.mmm_root}\n\n  {access.link(base)}\n")
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SLURM_JOB_ID"):
+        print("VS Code forwards the port when you open the link. From another "
+              "terminal on your own computer:\n"
+              f"  ssh -N -L {port}:localhost:{port} "
+              f"<user>@{socket.getfqdn()}")
+    print("Only someone with this link can open it. Press Ctrl-C to stop.",
+          flush=True)
+    if not no_open:
+        open_url(access.link(base, once=True))
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nmmmview: stopped")
+    finally:
+        srv.server_close()
+    return 0
+
+
+def serving_root(directory, roots):
+    """(tree to serve, *directory* as a path inside it): the whole dataset
+    when the folder is in one, so its page can link upward."""
+    directory = Path(os.path.abspath(directory))
+    tops = [share_root(directory), roots.bids]
+    tops += [d for d in reversed((directory, *directory.parents))
+             if (d / "dataset_description.json").is_file()]
+    for top in (Path(t) for t in tops if t):
+        if not _under(directory, top):
+            continue
+        top = Path(os.path.abspath(top))
+        try:
+            return top, top / directory.relative_to(top)
+        except ValueError:          # the same folder by another name
+            return top, top / directory.resolve().relative_to(top.resolve())
+    return directory, directory
+
+
+def browse_live(directory, roots, opts):
+    """`mmmview DIR`: the folder's page, live, until Ctrl-C."""
+    root, start = serving_root(directory, roots)
+    rel = os.path.relpath(start, root)
+    path = "/" if rel == "." else "/" + urllib.parse.quote(rel)
+    for port in (DEFAULT_PORT, 0):        # 0: any free port
+        try:
+            srv = make_server(root, roots, opts, port=port, access=Access(),
+                              quiet=True)
+            break
+        except OSError as exc:
+            if port == 0 or exc.errno != errno.EADDRINUSE:
+                print(f"mmmview: cannot start a local server: {exc}",
+                      file=sys.stderr)
+                return EXIT_UNPLACEABLE
+    return _run_server(srv, "127.0.0.1", path)
 
 
 def serve_main(argv):
     ap = argparse.ArgumentParser(
         prog="mmmview serve",
-        description="serve the dataset tree: browse pages per request, "
-                    "build-on-demand links, HTTP Range for media, and "
+        description="serve a dataset tree: a page for every folder and "
+                    "table, views built when you ask for them, and "
                     "freshness checks behind the \"Refresh from current "
-                    "data\" button on index and results pages "
-                    "(GET /__status, POST /__refresh)")
+                    "data\" button on index and results pages. The link it "
+                    "prints carries a random key; requests without it are "
+                    "refused.")
     ap.add_argument("root", nargs="?", help="directory to serve "
                     "(default: the configured BIDS root)")
-    ap.add_argument("--port", type=int, default=8471)
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--no-open", action="store_true")
     ap.add_argument("--deriv-root", help="override config derivatives root")
     args = ap.parse_args(argv)
 
-    roots = load_roots(args.deriv_root)
+    roots = (roots_for(args.root, args.deriv_root) if args.root
+             else load_roots(args.deriv_root))
     root = Path(args.root) if args.root else roots.bids
     refusal = sourcedata_refusal(root)
     if refusal:
@@ -2336,7 +2841,8 @@ def serve_main(argv):
         print(f"mmmview: not a directory: {root}", file=sys.stderr)
         return EXIT_UNPLACEABLE
     try:
-        srv = make_server(root, roots, Opts(), args.bind, args.port)
+        srv = make_server(root, roots, Opts(), args.bind, args.port,
+                          access=Access())
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             print(f"mmmview: port {args.port} is already in use on "
@@ -2347,20 +2853,7 @@ def serve_main(argv):
                   f"{exc.strerror or exc}; check --bind and --port",
                   file=sys.stderr)
         return EXIT_UNPLACEABLE
-    port = srv.server_address[1]
-    url = f"http://{args.bind}:{port}/"
-    print(f"serving {Path(os.path.abspath(str(root)))} at {url}")
-    print(f"from your laptop: ssh -N -L {port}:localhost:{port} "
-          "<user>@login.talapas.uoregon.edu   # then open " + url)
-    if not args.no_open:
-        open_url(url)
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        print("\nmmmview: stopped")
-    finally:
-        srv.server_close()
-    return 0
+    return _run_server(srv, args.bind, no_open=args.no_open)
 
 
 # ---------------------------------------------------------------------------
@@ -3208,8 +3701,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="mmmview", description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("path", type=Path, help="a map, a directory of maps, "
-                    "or a Contract B feature file")
+    ap.add_argument("path", type=Path, nargs="?",
+                    help="a file or folder in the dataset (default: the "
+                         "whole dataset)")
     ap.add_argument("--no-open", action="store_true",
                     help="build only; print the output path")
     ap.add_argument("--out-dir", help="override <sub-##>/viz/")
@@ -3227,6 +3721,12 @@ def main(argv=None):
                     "(default: the movies/ directory beside the tables)")
     args = ap.parse_args(argv)
 
+    live = not args.no_open and sys.stdin.isatty()
+    if args.path is None:
+        if not live:
+            ap.error("a path is needed when there is no terminal or with "
+                     "--no-open")
+        args.path = load_roots(args.deriv_root).bids
     refusal = sourcedata_refusal(args.path)
     if refusal:
         print(f"mmmview: {refusal}", file=sys.stderr)
@@ -3234,8 +3734,12 @@ def main(argv=None):
 
     opts = Opts(args.underlay, args.mesh, args.surf, args.r2_floor,
                 args.out_dir, args.force, args.films_dir)
-    roots = load_roots(args.deriv_root)
+    roots = roots_for(args.path, args.deriv_root)
     try:
+        why = (folder_note(args.path, roots) if args.path.is_dir()
+               and not (args.underlay or args.mesh) else None)
+        if why:
+            raise Unplaceable(why)
         targets = classify(args.path)
         plans = [resolve(t, roots, opts) for t in targets]
     except Unplaceable as exc:
@@ -3270,6 +3774,8 @@ def main(argv=None):
         except KeyboardInterrupt:
             print()
             return 130
+        if live:
+            return browse_live(args.path, roots, opts)
         print(f"mmmview: note: {exc}", file=sys.stderr)
         page = write_browse(Path(args.path), roots, opts)
         print(f"browse {page}")
@@ -3313,8 +3819,10 @@ def _render_and_open(plans, opts, no_open, index_features=False):
     index = None
     indexed = ("volume", "surface", "results") + (
         ("features",) if index_features else ())
-    bundle_outs = [p.out for p in plans if p.renderer in indexed]
-    for d in sorted({o.parent for o in bundle_outs}):
+    bundle_outs = [o for p, o in zip(plans, outs) if p.renderer in indexed]
+    # a shipped view is opened where it is, and its folder is not written to
+    for d in sorted({o.parent for p, o in zip(plans, outs)
+                     if p.renderer in indexed and o == p.out}):
         got = write_index(d)
         if got:
             index = got
