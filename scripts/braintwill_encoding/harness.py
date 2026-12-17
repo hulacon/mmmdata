@@ -3245,7 +3245,7 @@ def main() -> None:
     u.add_argument("--objects", help="comma-separated objects (default: every object with a dimension)")
     u.add_argument("--draws", type=int, help="without --objects: the first N draws of each kind only (default: all)")
     add_edge_trim_args(u)
-    u.add_argument("--backend", default="numpy", help="primal route; torch_cuda for wide objects")
+    u.add_argument("--backend", default="numpy", help="the primal route runs on numpy only")
     e = sub.add_parser("equivalence")
     e.add_argument("--space", choices=list(fs_enc.FEATURE_SPACES), required=True)
     e.add_argument("--scenario", default="primary")
