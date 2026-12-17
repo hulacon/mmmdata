@@ -7,8 +7,8 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
-from neuroimaging import confounds as registry
-from neuroimaging.io import FmriprepRun, load_confounds
+from ._lib import confounds as registry
+from ._lib.io import FmriprepRun, load_confounds
 
 from .provenance import record
 

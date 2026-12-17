@@ -397,17 +397,19 @@ class JekyllGenerator:
         written = []
         for idx, tool in enumerate(tools):
             doc = DocExtractor(tool).module_docstring()
-            p = self.output_dir / f"tools_{tool.stem}.md"
+            # A tool that is a package is documented from its __init__.py.
+            name = tool.parent.name if tool.stem == "__init__" else tool.stem
+            p = self.output_dir / f"tools_{name}.md"
             with open(p, "w") as f:
                 f.write("---\n")
-                f.write(f"title: {tool.stem}\n")
+                f.write(f"title: {name}\n")
                 if self.parent:
                     f.write(f"parent: {self.parent}\n")
                 f.write(f"nav_order: {nav_order + idx}\n")
                 f.write("---\n\n")
-                f.write(f"# {tool.stem}\n\n")
+                f.write(f"# {name}\n\n")
                 f.write(f"**Source:** `{_repo_relative(tool)}` · every flag: "
-                        f"`{tool.stem} --help`\n")
+                        f"`{name} --help`\n")
                 f.write("{: .fs-3 .text-grey-dk-000 }\n\n")
                 f.write(_escape_prose(doc) + "\n")
             written.append(p)

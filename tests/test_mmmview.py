@@ -1,4 +1,4 @@
-"""mmmview dispatcher (src/python/mmmview.py) on entity-named fake paths.
+"""mmmview dispatcher (src/python/mmmview/) on entity-named fake paths.
 
 The charter's Settles-when (workbench brain-viewer, sub-effort mmmview) is
 checked here without real data: (1) a map under derivatives/prf or
@@ -19,7 +19,7 @@ import pytest
 nib = pytest.importorskip("nibabel")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# src/python/mmmview.py: the conftest's src/python entry is enough.
+# src/python/mmmview/: the conftest's src/python entry is enough.
 import mmmview  # noqa: E402
 from mmmview import (Opts, Roots, Unplaceable, classify, family_of,  # noqa: E402
                      find_sidecar, parse_entities, render, resolve)
@@ -913,15 +913,15 @@ class TestCli:
         shim = REPO_ROOT / "bin" / "mmmview"
         assert shim.exists() and shim.stat().st_mode & 0o111
         text = shim.read_text()
-        assert ".venv/bin/python" in text and "src/python/mmmview.py" in text
+        assert ".venv/bin/python" in text and "src/python/mmmview/__main__.py" in text
 
     def test_installed_command_is_declared(self):
         """pip install of mmmdata puts `mmmview` on PATH: the console script
-        names cli(), and setup.py ships the top-level module."""
+        names cli(), and setup.py ships the package."""
         import tomllib
         meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
         assert meta["project"]["scripts"]["mmmview"] == "mmmview:cli"
-        assert 'py_modules=["mmmview"]' in (REPO_ROOT / "setup.py").read_text()
+        assert '"mmmview"' in (REPO_ROOT / "setup.py").read_text()
 
     def test_installed_command_sets_the_group_writable_umask(self, monkeypatch):
         """The console script has no bin/mmmview around it, so cli() sets
@@ -1589,11 +1589,11 @@ class TestCatalogAnnotation:
     def test_duckdb_import_failure_renders_without_counts(
             self, cataloged, capsys, monkeypatch):
         monkeypatch.setattr(mmmview, "_catalog_note_sent", False)
-        # hide an already-imported module too: `from core import catalog`
-        # reads the package attribute before sys.modules
-        import core
-        monkeypatch.delattr(core, "catalog", raising=False)
-        monkeypatch.setitem(sys.modules, "core.catalog", None)
+        # hide an already-imported module too: `from mmmget._lib import
+        # catalog` reads the package attribute before sys.modules
+        import mmmget._lib
+        monkeypatch.delattr(mmmget._lib, "catalog", raising=False)
+        monkeypatch.setitem(sys.modules, "mmmget._lib.catalog", None)
         model = mmmview.browse_model(cataloged.bids, cataloged)
         assert _subdir(model, "sub-01")["counts"] is None
         assert "catalog annotation skipped" in capsys.readouterr().err

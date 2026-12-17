@@ -19,9 +19,9 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from core import catalog
-from neuroimaging.atlas import get_roi_index, load_schaefer_atlas
-from neuroimaging.constants import DEFAULT_SPACE
+from ._lib import catalog
+from ._lib.atlas import get_roi_index, load_schaefer_atlas
+from ._lib.constants import DEFAULT_SPACE
 
 from . import _config
 from . import catalog_files as _files

@@ -14,11 +14,16 @@ This repository hosts project code and a wiki-like documentation site built with
 
 Python 3.11 or newer. Two ways, depending on what you need:
 
-- **A clone, everything works** (the MCP server, scripts, converters):
-  `pip install -e /path/to/mmmdata`, adding `[mcp]` for the server.
-- **Pinned, for a project's code** (`mmmget`, `resultsview`, the
-  `mmmget.testing` pytest plugin): in the project's `requirements.txt`,
+- **The two tools** (`mmmget`, `mmmview`, and `resultsview`):
+  `pip install mmmdata`, or pinned in a project's `requirements.txt` as
   `mmmdata @ git+https://github.com/hulacon/mmmdata@<tag or commit>`.
+  That installs those three packages and their few dependencies, nothing else
+  ([PYPI.md](PYPI.md) is its page).
+- **A clone, everything works** (the MCP server, scripts, converters):
+  `pip install -e "/path/to/mmmdata[pipeline]"`, adding `mcp` to the extras
+  for the server. The clone's other packages (`core`, `neuroimaging`, ...) are
+  found through `src/python`, which `bin/`, the scripts and the tests put on
+  the path; they are not in the package.
 
 Both put the `mmmview` command on the environment's PATH. On Talapas the
 shared clone's `bin/mmmview` runs the same command with no install.

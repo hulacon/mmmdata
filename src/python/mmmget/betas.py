@@ -45,8 +45,8 @@ from typing import Any, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from core import catalog
-from neuroimaging.constants import DEFAULT_SPACE
+from ._lib import catalog
+from ._lib.constants import DEFAULT_SPACE
 
 from . import _config
 from . import catalog_files as _files

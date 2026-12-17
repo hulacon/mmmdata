@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mmmview — one path in, the right interactive view out (src/python/mmmview.py).
+# mmmview — one path in, the right interactive view out (src/python/mmmview/).
 # A pip install of mmmdata puts the same command on PATH (pyproject
 # [project.scripts]); this wrapper is for the shared clone, with no install.
 # Pins the repo's own venv (Python 3.11; the viewer library and nibabel live
@@ -14,4 +14,4 @@ here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 repo="$(dirname "$here")"
 py="$repo/.venv/bin/python"
 [ -x "$py" ] || { echo "mmmview: no venv at $py (see mmmdata README)" >&2; exit 1; }
-exec "$py" "$repo/src/python/mmmview.py" "$@"
+exec "$py" "$repo/src/python/mmmview/__main__.py" "$@"

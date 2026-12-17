@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from core.config import load_config
+from ._lib.config import load_config
 
 
 def config() -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Live folder pages (folderview/, and mmmview's server around them).
+"""Live folder pages (mmmview/folder/, and mmmview's server around them).
 
 What must hold: no file is missing from its folder's page, nobody gets in
 without the link, and nothing is written into raw data or a shared copy.
@@ -19,9 +19,9 @@ import pytest
 nib = pytest.importorskip("nibabel")
 
 import mmmview  # noqa: E402
-from folderview import page  # noqa: E402
-from folderview.describe import DESCRIBE, describe  # noqa: E402
-from folderview.server import Access  # noqa: E402
+from mmmview.folder import page  # noqa: E402
+from mmmview.folder.describe import DESCRIBE, describe  # noqa: E402
+from mmmview.folder.server import Access  # noqa: E402
 from mmmview import Opts, Roots, classify, resolve  # noqa: E402
 
 

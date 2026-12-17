@@ -1,4 +1,4 @@
-"""Tests for core/catalog.py — Contract A catalog query helpers.
+"""Tests for mmmget/_lib/catalog.py (core.catalog) — Contract A catalog query helpers.
 
 Runs against a miniature catalog built in tmp_path with the same
 table/view names and columns the real sweep produces (subset).

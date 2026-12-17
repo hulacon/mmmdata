@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from neuroimaging.io import FmriprepRun
+from ._lib.io import FmriprepRun
 
 from .errors import OpenDecisionError
 
