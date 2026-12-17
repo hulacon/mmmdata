@@ -202,6 +202,8 @@ _import_braintwill()
 
 import encoding as fs_enc  # noqa: E402  functional_space/encoding.py: feature cache, settings
 import films as fm  # noqa: E402
+from encoding import FRAME_PLACEMENT, placed_end, placed_onset, placed_volume_starts  # noqa: E402,F401
+from films import check_film_volumes, film_volumes  # noqa: E402,F401
 from film_events import (CUT_CORPUS, CUT_RULE, CUT_SPACE, CUT_TABLE, FILM_ASR_WORDS,  # noqa: E402,F401
                          FILM_CHUNKS, FILM_TOKENS, _chars, event_bins, film_word_chunks,
                          film_word_onsets, film_wordless_chunks, load_cuts)
@@ -275,123 +277,15 @@ def alignment_rows(windows: pd.DataFrame, sub: str, films: list[str] | None = No
     return rows[rows["stimulus_id"].isin(films)]
 
 
-#: The fMRIPrep tree the run handles come from: the default. The handles carry only the events
-#: and raw BOLD here, which no variant changes; named so the read says which it is.
+#: The fMRIPrep tree the TB run handles come from: the default (``films.VARIANT`` for the films).
 VARIANT = DEFAULT_VARIANT
 #: mmmget.betas()'s key for the TB fits read. It names a GLMsingle tree, not an fMRIPrep one.
 BETAS_VARIANT = "fmriprep"
-#: The film-time values (onset, play_s) the window table records and the events give must agree
-#: to this (s). The #91 reconversion rewrote the events, and some onsets now differ from the
-#: table's in the last float digit (~1e-13 s).
-FILM_TIME_TOL_S = 1e-6
-#: mmmget's window columns that pick the volumes read: they must equal the table's exactly.
-VOLUME_COLUMNS = ("start", "n", "repetition_time", "series")
-
-
-def check_film_volumes(rows: pd.DataFrame, got: pd.DataFrame) -> pd.DataFrame:
-    """``rows`` (window-table rows) with ``VOLUME_COLUMNS`` from ``got`` (mmmget's answer, one row
-    per showing keyed on sub, ses, run, stimulus_id) once the two agree.
-
-    The volumes must be equal and the film times equal to ``FILM_TIME_TOL_S``; anything else is
-    an error, never a silent pick. The table's onset and play_s are kept: the films register's
-    key hashes them (``response_provenance``), and a last-digit difference would change every
-    cached films score for no change in what is read.
-    """
-    key = ["sub", "ses", "run", "stimulus_id"]
-    if got.duplicated(key).any():
-        raise RuntimeError(f"mmmget gives a showing twice: {got.loc[got.duplicated(key), key].values.tolist()[:3]}")
-    m = rows[key].merge(got, on=key, how="left", indicator=True)
-    missing = m.loc[m["_merge"] != "both", key]
-    if len(missing):
-        raise RuntimeError(f"{len(missing)} film showings have no movie event through mmmget, "
-                           f"e.g. {missing.values.tolist()[:3]}")
-    bad = []
-    for c in VOLUME_COLUMNS:
-        ne = rows[c].to_numpy() != m[c].to_numpy()
-        if ne.any():
-            bad.append(f"{c} on {int(ne.sum())} showings (e.g. table {rows[c].to_numpy()[ne][0]!r}, "
-                       f"mmmget {m[c].to_numpy()[ne][0]!r})")
-    for c in ("onset", "play_s"):
-        d = np.abs(rows[c].to_numpy(float) - m[c].to_numpy(float))
-        if (d > FILM_TIME_TOL_S).any():
-            bad.append(f"{c} on {int((d > FILM_TIME_TOL_S).sum())} showings (max |diff| {d.max():.3g} s)")
-    if bad:
-        raise RuntimeError("film_windows.tsv disagrees with mmmget's windows: " + "; ".join(bad)
-                           + ". Rebuild the table (functional_space/films.py build); the films keys change")
-    out = rows.copy()
-    for c in VOLUME_COLUMNS:
-        out[c] = m[c].to_numpy().astype(rows[c].dtype)
-    return out
-
-
-def film_volumes(rows: pd.DataFrame, cleaned: Path, bids_root: Path | None = None) -> pd.DataFrame:
-    """``rows`` with each showing's volumes as mmmget gives them (``check_film_volumes``).
-
-    Each showing's run is a ``mmmget.runs()`` handle; a QC-excluded run is refused, not
-    dropped, so an exclusion fails loudly instead of shifting a score. Its window is
-    ``select(trial_type="movie", buffer_s=fm.BUFFER_S).windows(run)`` on the run's raw BOLD
-    grid, and its series is the cleaned tree's file for the run, found by entities
-    (``mmmget.file``) and kept relative to ``cleaned`` as the table records it.
-    """
-    import mmmget
-
-    cleaned = Path(cleaned)
-    root = mmmget._config.bids_root(bids_root)
-    dataset = cleaned.relative_to(root).as_posix()
-    sel = mmmget.select(trial_type="movie", buffer_s=fm.BUFFER_S)
-    got = []
-    for sub, g in rows.groupby("sub", sort=True):
-        handles = {(r.session, f"{int(r.run):02d}"): r
-                   for r in mmmget.runs(subject=sub, task=fm.TASK, variant=VARIANT,
-                                        include_excluded=True, bids_root=root)}
-        for ses, run in sorted(set(zip(g["ses"], g["run"]))):
-            h = handles.get((ses, run))
-            if h is None:
-                raise RuntimeError(f"sub-{sub} ses-{ses} run-{run}: not a {fm.TASK} run in mmmget.runs()")
-            if h.excluded:
-                raise RuntimeError(f"sub-{sub} ses-{ses} run-{run} is QC-excluded ({h.qc_decision}); "
-                                   "the films register reads it, so decide before any score moves")
-            w = sel.windows(h, root)
-            series = mmmget.file(h, dataset=dataset, space="fsaverage6", desc=fm.REGIME, suffix="bold",
-                                 ext=".dtseries.nii", bids_root=root)
-            got.append(pd.DataFrame({
-                "sub": sub, "ses": ses, "run": run, "stimulus_id": w["stimulus_id"].to_numpy(),
-                "onset": w["onset"].to_numpy(float), "play_s": w["duration"].to_numpy(float),
-                "start": w["start"].to_numpy(), "n": w["n"].to_numpy(),
-                "repetition_time": float(w.attrs["mmmget"]["tr"]),
-                "series": Path(series).relative_to(cleaned).as_posix()}))
-    return check_film_volumes(rows, pd.concat(got, ignore_index=True))
 
 
 def film_rows(windows: pd.DataFrame, sub: str, cleaned: Path, films: list[str] | None = None) -> pd.DataFrame:
     """One subject's alignment rows (``alignment_rows``) with their volumes through mmmget."""
     return film_volumes(alignment_rows(windows, sub, films), cleaned)
-
-
-#: The films register's frame placement, named in its key (``film_register``).
-FRAME_PLACEMENT = "film onset snapped to the nearest bin"
-
-
-def placed_onset(onset: float) -> float:
-    """The run-time bin start a film's first frame sits at: its onset's nearest ``FRAME_S`` bin.
-
-    mmmget's placement (``mmmget._tr``): a run bin belongs to the film when the film covers at
-    least half of it, so a frame lands where most of it was shown. Everything on the film's grid
-    (frames, words, cuts) moves with it. The volumes read and the responses do not depend on it.
-    """
-    w = fs_enc.FRAME_S
-    return float(np.ceil(float(onset) / w - 0.5 - 1e-9) * w)
-
-
-def placed_volume_starts(r, tr: float) -> np.ndarray:
-    """Film-time start of each of window row ``r``'s volumes, on the film's placed frame grid."""
-    return fs_enc.film_volume_starts(placed_onset(r.onset), int(r.start), int(r.n), tr)
-
-
-def placed_end(play_s: float) -> float:
-    """The end of a film's final frame: the bound on what a volume may read. The final frame is
-    usually partial, and a placed grid can end a volume's read with that frame, after ``play_s``."""
-    return float(np.ceil(float(play_s) / fs_enc.FRAME_S - 1e-9) * fs_enc.FRAME_S)
 
 
 def trim_lead(rows: pd.DataFrame, lead_s: float, delays=fs_enc.DELAYS_TR) -> pd.DataFrame:
@@ -458,8 +352,8 @@ def film_fir(rows: pd.DataFrame, feats: dict[str, FrameFeatures], placed: bool =
              ) -> tuple[np.ndarray, dict]:
     """The FIR design alone, in row order (``film_design``'s x and bands).
 
-    ``placed=False`` is functional-space's rule, the exact onset (a frame goes to the volume
-    holding its start). Only the ``equivalence`` verb reads it; no score does.
+    ``placed=False`` is the exact onset (``encoding.EXACT_ONSET``), the rule functional-space's routes
+    were built with before 2026-12-16. Only the ``equivalence`` verb reads it; no score does.
     """
     xs, bands = [], None
     for r in rows.itertuples(index=False):
@@ -3129,19 +3023,20 @@ def cmd_equivalence(args) -> None:
     paths = Paths()
     job_dir = sr.out_dir(paths.derivatives, args.space, args.scenario, args.pct, args.draw, args.target)
     side = json.loads((job_dir / "stimulus.json").read_text())
+    placed = sr.route_placement(job_dir) == FRAME_PLACEMENT  # the rule the fits compared with used
     windows = fm.load_windows(paths.derivatives)
     rows = sr.job_films(pt.load_partitions(paths.derivatives), windows, args.scenario, args.pct, args.draw,
                         args.target)
     spec = film_spec()
     record = {"space": args.space, "job": side["job"], "job_code_version": side["code_version"],
-              "job_backend": side["backend"], "tolerance": TOLERANCE, "subjects": {}}
+              "job_backend": side["backend"], "tolerance": TOLERANCE,
+              "frame_placement": FRAME_PLACEMENT if placed else fs_enc.EXACT_ONSET, "subjects": {}}
     for s in sorted(rows):
         r = film_rows(windows, s, paths.cleaned, list(rows[s]["stimulus_id"]))  # the held-out guard, same row order
         feats = {f.stimulus_id: f for f in frame_features(paths.features, args.space, r["stimulus_id"])}
-        # functional-space's own frame placement: the fits compared with used it
-        x, y, groups, bands = film_design(r, feats, paths.cleaned, placed=False)
+        x, y, groups, bands = film_design(r, feats, paths.cleaned, placed=placed)
         # the design and responses are functional-space's, bit for bit
-        x0, y0, g0, b0 = fs_enc.film_design(r, paths.features, args.space, paths.cleaned)
+        x0, y0, g0, b0 = fs_enc.film_design(r, paths.features, args.space, paths.cleaned, placed=placed)
         y0 = fs_enc._zscore_film_windows(y0, g0)
         same = {"x": bool(np.array_equal(x, x0)), "y": bool(np.array_equal(y, y0, equal_nan=True)),
                 "groups": bool(np.array_equal(groups, g0)), "bands": bands == b0}

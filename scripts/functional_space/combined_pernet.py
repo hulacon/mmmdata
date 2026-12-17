@@ -466,6 +466,7 @@ def run_fit(args, log=print) -> list[Path]:
             "template_subjects": job["template_subs"],
             "blocks": {n: {"route_dir": str(d), "gram_parts": list(p), "scale_c": c}
                        for (n, d, p), c in zip(job["specs"], job["coefs"])},
+            "frame_placement": sr.route_placement(dict((n, d) for n, d, _ in job["specs"])["stimulus"]),
             "networks": {net: {"weights": dict(zip(names, cells[c][0])), "lam": cells[c][1],
                                "objective": float(obj["all"][i, c])}
                          for i, (net, c) in enumerate(chosen.items())},

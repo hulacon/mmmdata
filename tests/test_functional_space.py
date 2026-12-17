@@ -483,6 +483,46 @@ class TestEncoderDesign:
         with pytest.raises(ValueError):
             enc.delayed(_frames(play), enc.film_volume_starts(onset, start, n, tr), tr, delays=(2, 3), end=play)
 
+    @pytest.mark.parametrize("onset", [12.7, 12.8, 13.0, 13.2, 13.3])
+    def test_film_design_places_frames_as_mmmget_does(self, tmp_path, monkeypatch, onset):
+        """Each volume x delay is the mean of the frames mmmget's grid puts in that TR."""
+        from mmmget import _tr
+
+        rows, play = self._film_rows(tmp_path, monkeypatch, onset)
+        x, y, groups, _ = enc.film_design(rows, tmp_path, "toy", tmp_path)
+        t = np.arange(140) * enc.FRAME_S
+        kept, b, _ = _tr.place_gridded(np.array([onset]), np.array([play]), np.zeros(len(t), int), t)
+        run = np.full(600, np.nan)
+        run[b[kept]] = np.arange(len(t))[kept]
+        per_tr = run.reshape(-1, 3).mean(axis=1)
+        vols = np.arange(rows["start"].iat[0], rows["start"].iat[0] + rows["n"].iat[0])
+        assert np.allclose(x, np.stack([per_tr[vols - d] for d in enc.DELAYS_TR], axis=1))
+        assert len(y) == len(groups) == len(x)
+
+    def test_the_exact_onset_rule_is_kept_for_refits_of_old_routes(self, tmp_path, monkeypatch):
+        """Onset 12.8 s is placed at 13.0, so the old rule reads one frame later in every volume;
+        12.7 s is placed at 12.5 and both rules read the same frames."""
+        for onset, frames_later in ((12.7, 0.0), (12.8, 1.0)):
+            rows, _ = self._film_rows(tmp_path, monkeypatch, onset)
+            new = enc.film_design(rows, tmp_path, "toy", tmp_path)[0]
+            old = enc.film_design(rows, tmp_path, "toy", tmp_path, placed=False)[0]
+            assert np.allclose(old - new, frames_later), onset
+
+    @staticmethod
+    def _film_rows(tmp_path, monkeypatch, onset, play=66.2, tr=1.5):
+        """One film whose only feature is its frame index, cached under ``tmp_path``."""
+        f = enc.Features("film-a", np.arange(140) * enc.FRAME_S, np.arange(140, dtype=np.float32)[:, None],
+                         {"f": slice(0, 1)})
+        path = enc.cache_path(tmp_path, "toy", "film-a")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        enc.save_features(f, path)
+        start, n = films.film_window(onset, play, tr, 10_000)
+        import films as imported  # the module film_design imports
+
+        monkeypatch.setattr(imported, "film_series", lambda r, root, cache=None: np.zeros((r.n, 2), np.float32))
+        return pd.DataFrame({"stimulus_id": ["film-a"], "onset": onset, "play_s": play, "repetition_time": tr,
+                             "start": start, "n": n, "series": "s"}), play
+
     def test_band_layout(self):
         f = _frames(40.0, n_feat=5, bands={"a": slice(0, 2), "b": slice(2, 5)})
         x, bands = enc.delayed(f, enc.probe_volume_starts(f, 1.5), 1.5, delays=(3, 4))
@@ -1381,3 +1421,59 @@ def test_within_subject_onoff_prefix_matches_a_tb_fit_layout():
     np.testing.assert_array_equal(out[:, 4:], x)
     with pytest.raises(ValueError, match="do not match"):
         ws.with_onoff(x, {"A": slice(0, 2), "V": slice(2, 8)}, fit)  # band order differs
+
+
+# ---------------------------------------------------------------------------
+# frame placement recorded by the routes
+# ---------------------------------------------------------------------------
+
+def _stimulus_sidecar(derivatives, space, **side):
+    import json
+
+    import stimulus_route as sr
+
+    d = sr.out_dir(derivatives, space, "primary", 0, 0, "03")
+    d.mkdir(parents=True)
+    (d / "stimulus.json").write_text(json.dumps(side))
+    return d
+
+
+def test_a_route_that_names_no_placement_used_the_exact_onset(tmp_path):
+    import encoding
+    import stimulus_route as sr
+
+    assert sr.route_placement(_stimulus_sidecar(tmp_path, "ebind")) == encoding.EXACT_ONSET
+    d = _stimulus_sidecar(tmp_path, "vgg19", frame_placement=encoding.FRAME_PLACEMENT)
+    assert sr.route_placement(d) == encoding.FRAME_PLACEMENT
+
+
+def test_routes_under_different_placements_are_not_scored_together(tmp_path):
+    import encoding
+
+    srt = _load("score_route")
+    job = {"derivatives": tmp_path, "scenario": "primary", "pct": 0, "draw": 0, "target": "03"}
+    _stimulus_sidecar(tmp_path, "ebind")
+    _stimulus_sidecar(tmp_path, "vgg19")
+    _stimulus_sidecar(tmp_path, "psytwill", frame_placement=encoding.FRAME_PLACEMENT)
+    assert srt.one_placement(job, srt.ARM_SPACES["ebind"]) == encoding.EXACT_ONSET
+    for arm in ("psytwill", "tv"):
+        with pytest.raises(ValueError, match="differ in frame placement"):
+            srt.one_placement(job, srt.ARM_SPACES[arm])
+
+
+def test_a_per_network_model_saved_before_its_route_was_rebuilt_is_refused(tmp_path):
+    """Its saved crosses carry the old placement, whatever the rebuilt routes say."""
+    import json
+
+    import combined_pernet as cp
+    import encoding
+
+    srt = _load("score_route")
+    job = {"derivatives": tmp_path, "scenario": "primary", "pct": 0, "draw": 0, "target": "03"}
+    _stimulus_sidecar(tmp_path, "psytwill", frame_placement=encoding.FRAME_PLACEMENT)
+    d = cp.out_dir(tmp_path, "psytwill", "pernet", "primary", 0, 0, "03")
+    d.mkdir(parents=True)
+    (d / "combined.json").write_text(json.dumps({"pieces": {}}))
+    with pytest.raises(ValueError, match="Rerun combined-psytwill-pernet"):
+        srt.pernet_model(job, "psytwill", "pernet", ["04", "05"], 10)
+    srt.check_built_on_route({"frame_placement": encoding.FRAME_PLACEMENT}, job, "psytwill", "combined-psytwill")

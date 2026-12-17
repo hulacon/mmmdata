@@ -61,6 +61,7 @@ for p in (REPO_ROOT / "src" / "python", HERE):
 import grayordinates as go  # noqa: E402
 from core.config import load_config  # noqa: E402
 from neuroimaging import data_quality as dq  # noqa: E402
+from neuroimaging.constants import DEFAULT_VARIANT  # noqa: E402
 from neuroimaging.data_quality_tier2 import movie_name_index, window  # noqa: E402
 from mmmget.selection import shift_seconds  # noqa: E402
 
@@ -110,6 +111,92 @@ def load_windows(derivatives: Path) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"{path} is missing; run `films.py build`")
     return pd.read_csv(path, sep="\t", dtype={"sub": str, "ses": str, "run": str})
+
+
+#: The fMRIPrep tree the run handles come from: the default. The handles carry only the events
+#: and raw BOLD here, which no variant changes; named so the read says which it is.
+VARIANT = DEFAULT_VARIANT
+#: The film-time values (onset, play_s) the window table records and the events give must agree
+#: to this (s). The #91 reconversion rewrote the events, and some onsets now differ from the
+#: table's in the last float digit (~1e-13 s).
+FILM_TIME_TOL_S = 1e-6
+#: mmmget's window columns that pick the volumes read: they must equal the table's exactly.
+VOLUME_COLUMNS = ("start", "n", "repetition_time", "series")
+
+
+def check_film_volumes(rows: pd.DataFrame, got: pd.DataFrame) -> pd.DataFrame:
+    """``rows`` (window-table rows) with ``VOLUME_COLUMNS`` from ``got`` (mmmget's answer, one row
+    per showing keyed on sub, ses, run, stimulus_id) once the two agree.
+
+    The volumes must be equal and the film times equal to ``FILM_TIME_TOL_S``; anything else is
+    an error, never a silent pick. The table's onset and play_s are kept: the encoding harness's
+    films key hashes them (``response_provenance``), and a last-digit difference would change every
+    cached films score for no change in what is read.
+    """
+    key = ["sub", "ses", "run", "stimulus_id"]
+    if got.duplicated(key).any():
+        raise RuntimeError(f"mmmget gives a showing twice: {got.loc[got.duplicated(key), key].values.tolist()[:3]}")
+    m = rows[key].merge(got, on=key, how="left", indicator=True)
+    missing = m.loc[m["_merge"] != "both", key]
+    if len(missing):
+        raise RuntimeError(f"{len(missing)} film showings have no movie event through mmmget, "
+                           f"e.g. {missing.values.tolist()[:3]}")
+    bad = []
+    for c in VOLUME_COLUMNS:
+        ne = rows[c].to_numpy() != m[c].to_numpy()
+        if ne.any():
+            bad.append(f"{c} on {int(ne.sum())} showings (e.g. table {rows[c].to_numpy()[ne][0]!r}, "
+                       f"mmmget {m[c].to_numpy()[ne][0]!r})")
+    for c in ("onset", "play_s"):
+        d = np.abs(rows[c].to_numpy(float) - m[c].to_numpy(float))
+        if (d > FILM_TIME_TOL_S).any():
+            bad.append(f"{c} on {int((d > FILM_TIME_TOL_S).sum())} showings (max |diff| {d.max():.3g} s)")
+    if bad:
+        raise RuntimeError("film_windows.tsv disagrees with mmmget's windows: " + "; ".join(bad)
+                           + ". Rebuild the table (functional_space/films.py build); the films keys change")
+    out = rows.copy()
+    for c in VOLUME_COLUMNS:
+        out[c] = m[c].to_numpy().astype(rows[c].dtype)
+    return out
+
+
+def film_volumes(rows: pd.DataFrame, cleaned: Path, bids_root: Path | None = None) -> pd.DataFrame:
+    """``rows`` with each showing's volumes as mmmget gives them (``check_film_volumes``).
+
+    Each showing's run is a ``mmmget.runs()`` handle; a QC-excluded run is refused, not
+    dropped, so an exclusion fails loudly instead of shifting a score. Its window is
+    ``select(trial_type="movie", buffer_s=BUFFER_S).windows(run)`` on the run's raw BOLD
+    grid, and its series is the cleaned tree's file for the run, found by entities
+    (``mmmget.file``) and kept relative to ``cleaned`` as the table records it.
+    """
+    import mmmget
+
+    cleaned = Path(cleaned)
+    root = mmmget._config.bids_root(bids_root)
+    dataset = cleaned.relative_to(root).as_posix()
+    sel = mmmget.select(trial_type="movie", buffer_s=BUFFER_S)
+    got = []
+    for sub, g in rows.groupby("sub", sort=True):
+        handles = {(r.session, f"{int(r.run):02d}"): r
+                   for r in mmmget.runs(subject=sub, task=TASK, variant=VARIANT,
+                                        include_excluded=True, bids_root=root)}
+        for ses, run in sorted(set(zip(g["ses"], g["run"]))):
+            h = handles.get((ses, run))
+            if h is None:
+                raise RuntimeError(f"sub-{sub} ses-{ses} run-{run}: not a {TASK} run in mmmget.runs()")
+            if h.excluded:
+                raise RuntimeError(f"sub-{sub} ses-{ses} run-{run} is QC-excluded ({h.qc_decision}); "
+                                   "an encoder reads it, so decide before any score moves")
+            w = sel.windows(h, root)
+            series = mmmget.file(h, dataset=dataset, space="fsaverage6", desc=REGIME, suffix="bold",
+                                 ext=".dtseries.nii", bids_root=root)
+            got.append(pd.DataFrame({
+                "sub": sub, "ses": ses, "run": run, "stimulus_id": w["stimulus_id"].to_numpy(),
+                "onset": w["onset"].to_numpy(float), "play_s": w["duration"].to_numpy(float),
+                "start": w["start"].to_numpy(), "n": w["n"].to_numpy(),
+                "repetition_time": float(w.attrs["mmmget"]["tr"]),
+                "series": Path(series).relative_to(cleaned).as_posix()}))
+    return check_film_volumes(rows, pd.concat(got, ignore_index=True))
 
 
 def file_seconds(ffprobe: Path, path: Path) -> float:

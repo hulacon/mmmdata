@@ -279,6 +279,13 @@ def out_dir(derivatives: Path, space: str, scenario: str, pct: int, draw: int, t
             / f"pct-{pct:03d}" / f"draw-{draw:02d}" / f"target-{target}")
 
 
+def route_placement(route_dir: Path) -> str:
+    """The frame placement a stimulus route's encoders used; one that names none predates the field."""
+    import encoding as enc
+
+    return json.loads((Path(route_dir) / "stimulus.json").read_text()).get("frame_placement", enc.EXACT_ONSET)
+
+
 def job_films(parts: pd.DataFrame, windows: pd.DataFrame, scenario: str, pct: int, draw: int, target: str
               ) -> dict[str, pd.DataFrame]:
     """Each subject's alignment-film window rows for one partition job."""
@@ -313,7 +320,8 @@ def run_job(args: argparse.Namespace, log=print) -> Path:
     cha_paths = cha.Paths()
     windows = fm.load_windows(paths.derivatives)
     parts = pt.load_partitions(paths.derivatives)
-    rows = job_films(parts, windows, args.scenario, args.pct, args.draw, args.target)
+    rows = {s: fm.film_volumes(r, cha_paths.cleaned) for s, r in
+            job_films(parts, windows, args.scenario, args.pct, args.draw, args.target).items()}
     subs = sorted(rows)
     template_subs = [s for s in subs if s != args.target]
     table = pd.read_csv(go.grayordinates_path(cha_paths.cleaned), sep="\t")
@@ -389,6 +397,7 @@ def run_job(args: argparse.Namespace, log=print) -> Path:
         "pairing": "subject side measured on its own films (z-scored per window), predicted elsewhere; "
                    "template side always predicted; predictions centred per window/clip, not rescaled",
         "encoders": {f"sub-{s}": encoders[s].diagnostics_ for s in subs},
+        "frame_placement": enc.FRAME_PLACEMENT,
         "n_pieces": {"template": len(pcols.template), "target": len(pcols.target)},
         "n_columns": {"template": int(sum(c.size for c in pcols.template.values())),
                       "target": int(sum(p.size for p in pcols.target.values()))},
