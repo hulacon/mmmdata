@@ -10,6 +10,7 @@ and open are separable and a second call reuses the bundle.
 
 import json
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,21 @@ def touch(path, text=""):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return path
+
+
+@pytest.fixture(autouse=True)
+def _cache_in_tmp(tmp_path, monkeypatch):
+    """Never the developer's own ~/.cache/mmmview, their browser, or a
+    server that waits for Ctrl-C."""
+    monkeypatch.setenv("MMMVIEW_CACHE_DIR", str(tmp_path / "mmmview-cache"))
+    monkeypatch.setenv("BROWSER", "true")
+
+    def no_server(self, *a, **k):
+        if threading.current_thread() is threading.main_thread():
+            raise AssertionError("a test started a server in its own thread")
+        return real(self, *a, **k)
+    real = mmmview._Server.serve_forever
+    monkeypatch.setattr(mmmview._Server, "serve_forever", no_server)
 
 
 @pytest.fixture
@@ -1126,8 +1142,8 @@ class TestServe:
 
     def test_unbuilt_viewable_links_to_build_endpoint(self, server):
         _, _, port = server
-        _, _, body = self.get(port, "/")
-        assert b"/__build?path=sub-07" in body
+        _, _, body = self.get(port, "/sub-07")
+        assert b"/__build?path=sub-07/sub-07_space-T1w_stat-z" in body
 
     def test_file_get_honors_range(self, server):
         _, root, port = server
@@ -1355,7 +1371,7 @@ class TestReap:
         # Recomputing claims from viz.parent alone would call these live
         # bundles orphans — and --yes would delete them.
         monkeypatch.setattr(mmmview, "load_roots", lambda *_: roots)
-        d = tmp_path / "sub-07"
+        d = roots.deriv / "glm" / "sub-07"
         m = touch(d / "ses-04" / "func"
                   / "sub-07_space-T1w_stat-z_statmap.nii.gz", "z")
         (t,) = classify(m)
@@ -1374,7 +1390,7 @@ class TestReap:
         # and stat-; the directory-level merge claims a broader name, so
         # recomputing claims from the directory alone would orphan it
         monkeypatch.setattr(mmmview, "load_roots", lambda *_: roots)
-        d = tmp_path / "sub-07"
+        d = roots.deriv / "glm" / "sub-07"
         one = touch(d / "func" / "sub-07_space-T1w_contrast-faceVsObject_"
                     "stat-z_statmap.nii.gz", "z")
         touch(d / "func" / "sub-07_space-T1w_contrast-placeVsObject_"
@@ -2401,6 +2417,9 @@ class TestFeatureDirectories:
                 raise EOFError
             return left.pop(0)
         monkeypatch.setattr("builtins.input", ask)
+        self.live = []
+        monkeypatch.setattr(mmmview, "browse_live", lambda p, *_:
+                            self.live.append(p) or 0)
         return mmmview.main([str(d), *args])
 
     @pytest.fixture
@@ -2492,8 +2511,15 @@ class TestFeatureDirectories:
         assert self.open_dir(roots, monkeypatch, d, answers=["clip"]) == 0
         assert "aggregate" not in capsys.readouterr().out
 
+    @pytest.mark.parametrize("answers", [[""], []])
+    def test_no_choice_opens_the_live_folder_page(self, roots, tree, built,
+                                                  monkeypatch, answers):
+        d = tree / "images"
+        assert self.open_dir(roots, monkeypatch, d, answers=answers) == 0
+        assert self.live == [d] and not built
+        assert not (d / "viz").exists()
+
     @pytest.mark.parametrize("args,answers,tty", [
-        ((), [""], True), ((), [], True),
         ((), ["clip"], False), (("--no-open",), ["clip"], True)])
     def test_otherwise_the_file_list(self, roots, tree, built, monkeypatch,
                                      args, answers, tty):

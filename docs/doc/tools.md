@@ -10,8 +10,15 @@ Two tools for working with a copy of the dataset:
 
 - [mmmget](code/mmmget): a Python package that loads analysis inputs (runs,
   confounds, stimulus features, single-trial betas, regions of interest).
-- [mmmview](code/tools_mmmview): a command that takes a path in the dataset
-  and opens the interactive view for it.
+- [mmmview](code/tools_mmmview): a command that opens the dataset in your
+  browser. `mmmview` with no path, or with a folder, opens a page about the
+  folder: what it holds, which files exist for each run, tables with their
+  column meanings, pictures and sound, and a link to view each brain map. With
+  a file, it opens the interactive view of that file.
+
+In a copy of the dataset, run `mmmview` from anywhere with the path of the
+copy, for example `mmmview mmmdata-share`. It reads only that copy and never
+writes to it.
 
 Both are in the [mmmdata](https://github.com/hulacon/mmmdata) repository; its
 README says how to install them. The code that converted and processed the
