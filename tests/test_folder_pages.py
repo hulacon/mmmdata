@@ -470,6 +470,29 @@ def test_a_dashboard_is_offered_only_where_its_tool_is(tree, roots, monkeypatch)
     assert mmmview.offered_plans(csv_, roots, Opts())
 
 
+@pytest.mark.parametrize("name,drawn", [
+    ("loudness_frames", True), ("transcribe_transcript", True), ("beats_beats", False),
+    ("transcribe_transcript_words", False), ("ebind_audio_frames", False)])
+def test_audio_tables_aud2psy_cannot_draw_open_as_tables(tree, roots, serve, monkeypatch, name, drawn):
+    d = tree / "derivatives/stimuli_features/film"
+    touch(d / f"{name}.csv", "stimulus_id,time\nx,1\n")
+    touch(d / f"{name.rpartition('_')[0].removesuffix('_transcript')}.meta.json",
+          json.dumps({"extractor": "aud2psy"}))
+    monkeypatch.setattr(mmmview.shutil, "which", lambda *_: "/bin/aud2psy")
+    _, _, html = ask(serve(), "/derivatives/stimuli_features/film")
+    assert (f"__build?path=derivatives/stimuli_features/film/{name}.csv" in html) is drawn
+    assert "/__table?path=" in html
+
+
+def test_a_failed_build_gives_the_tools_own_reason(tree, serve, monkeypatch):
+    def fail(plan, *a, **k):
+        raise mmmview.RenderError("tool --flag file\nerror: nothing to draw")
+    monkeypatch.setattr(mmmview, "render", fail)
+    rel = urllib.parse.quote(str(stat_map(tree).relative_to(tree)))
+    status, _, html = ask(serve(), f"/__build?path={rel}")
+    assert status == 422 and "nothing to draw" in html and "--flag" not in html
+
+
 # ------------------------------------------------------------ the command
 
 @pytest.fixture

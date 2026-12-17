@@ -2309,6 +2309,20 @@ def ready_output(plan):
     return plan.out if plan.out.is_file() else None
 
 
+#: aud2psy models whose tables `aud2psy viz browse` has no panel for. Remove
+#: one when aud2psy learns to draw it.
+AUD2PSY_UNDRAWN = ("conversation", "ebind_audio", "speech_rate")
+
+
+def _aud2psy_draws(table):
+    """aud2psy draws per-frame and transcript tables, not lists of events
+    (beats, speaker turns, words)."""
+    stem = split_name(Path(table).name)[0]
+    model, _, grain = stem.rpartition("_")
+    return (grain in ("frames", "transcript")
+            and model not in AUD2PSY_UNDRAWN)
+
+
 def can_build(plan):
     """Could this machine build the view? The stimulus dashboards need their
     own tools, and the film timeline's links only work beside the films."""
@@ -2316,6 +2330,9 @@ def can_build(plan):
         return False
     if plan.renderer not in ("features", "movies"):
         return True
+    if (Path(plan.command[0]).name == "aud2psy"
+            and not _aud2psy_draws(plan.command[3])):
+        return False
     return shutil.which(plan.command[0]) is not None
 
 
@@ -2589,9 +2606,11 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
                     plan = resolve(t, self.server.mmm_roots,
                                    self.server.mmm_opts)
                     if not can_build(plan) and not ready_output(plan):
+                        tool = Path(plan.command[0]).name
                         raise Unplaceable(
-                            f"{Path(plan.command[0]).name} is needed to build "
-                            "this view and is not installed here.")
+                            f"This view needs {tool}, which is not installed "
+                            "here." if shutil.which(plan.command[0]) is None
+                            else f"{tool} cannot draw this file here.")
                     out, _ = render(plan)
                     outs.append(out)
                     plans.append(plan)
@@ -2605,8 +2624,9 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
             # 422: the request was well formed, the thing it names cannot be
             # built. Never a traceback page.
             return self.send_html(422, folderpage.message_page(
-                "This view could not be built", str(exc).splitlines()[0],
-                back))
+                "This view could not be built",
+                # a tool's own words come last, after the command that ran it
+                str(exc).strip().splitlines()[-1], back))
         url = self.url_for(outs[0]) if outs else ""
         if len(outs) > 1 and index:
             url = f"{self.url_for(index)}#{urllib.parse.quote(outs[0].name)}"
