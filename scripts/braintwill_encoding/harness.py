@@ -2913,6 +2913,27 @@ def subspace_objects(meta: dict, names: list[str] | None) -> dict[str, dict]:
     return {n: o for n, o in objs.items() if o["dim"]}
 
 
+def spans_parent(objs: dict[str, dict], obj: str) -> str:
+    """``obj``, or the subspace it was drawn in when the draw has all its dimensions.
+
+    psytwill draws such a span as the parent itself (same coordinates, another name), so it is
+    the parent's fit: ``subspaces`` fits it once and the reader looks it up there.
+    """
+    parent = objs[obj].get("draw_of")
+    return parent if parent in objs and objs[parent]["dim"] == objs[obj]["dim"] else obj
+
+
+def scored_subspaces(objs: dict[str, dict], draws: int | None) -> dict[str, dict]:
+    """``objs`` cut to its first ``draws`` draws of each kind (None: all), each span once."""
+    keep = {}
+    for n in objs:
+        m = re.fullmatch(r".*[@.]d(\d{3})", n) if "@" in n else None
+        if m is None or draws is None or int(m.group(1)) < draws:
+            p = spans_parent(objs, n)
+            keep[p] = objs[p]
+    return keep
+
+
 def subspace_label(paths: "Paths", block: str, obj: str, info: dict, proj: Path, mask_path: Path) -> dict:
     return {"space": subspace_space(block, obj), "block": block, "object": obj, "kind": info["kind"],
             "dim": info["dim"], "gate_passed": info.get("gate_passed"), "draw_of": info.get("draw_of"),
@@ -2923,9 +2944,11 @@ def subspace_label(paths: "Paths", block: str, obj: str, info: dict, proj: Path,
             "scored_columns": str(mask_path), "development": "." in block and block.partition(".")[2].startswith("dev")}
 
 
-def subspace_setup(paths: "Paths", block: str, sub: str) -> dict:
-    """What every subspace object of ``block`` shares for ``sub``: the pool's rows, the
-    reliability mask, the masked register, the projection and its objects, and the film grid."""
+def subspace_setup(paths: "Paths", block: str, sub: str, lead_trim_s: float = 0.0,
+                   trim_final: bool = False) -> dict:
+    """What every subspace object of ``block`` shares for ``sub``: the pool's rows after the films
+    edge trims, the reliability mask, the masked register, the projection and its objects, and the
+    film grid. A causal projection is undefined at each film's start, so it needs the lead trim."""
     try:
         block_stream(block)
     except ValueError as exc:
@@ -2933,9 +2956,10 @@ def subspace_setup(paths: "Paths", block: str, sub: str) -> dict:
     proj = subspace_projection(paths.out, block, RESCUE_CORPUS["films"])
     base, meta = read_subspace_projection(proj)
     windows = fm.load_windows(paths.derivatives)
-    rows = film_rows(windows, sub, paths.cleaned)
+    rows = edge_trimmed(film_rows(windows, sub, paths.cleaned), lead_trim_s, trim_final)
     mask, mask_path = stack_mask(paths.out, sub)
-    register = masked_register(film_register(windows, paths.cleaned, list(rows["stimulus_id"])), mask)
+    register = masked_register(mark_edge_trims(film_register(windows, paths.cleaned, list(rows["stimulus_id"])),
+                                               lead_trim_s, trim_final), mask)
     chunked = block_stream(block) in CHUNK_BLOCKS
     return {"rows": rows, "mask": mask, "mask_path": mask_path, "register": register, "base": base,
             "meta": meta, "proj": proj, "grid": film_grid(paths.stimfeat, rows),
@@ -2955,8 +2979,12 @@ def cmd_subspaces(args) -> None:
     cache = ScoreCache(paths.out)
     spec = subspace_spec()
     t0 = time.time()
-    st = subspace_setup(paths, args.block, args.sub)
-    objs = subspace_objects(st["meta"], [x for x in (args.objects or "").split(",") if x] or None)
+    st = subspace_setup(paths, args.block, args.sub, args.lead_trim_s, args.trim_final_frame)
+    every = st["meta"]["subspaces"]["objects"]
+    named = [spans_parent(every, x) if x in every else x for x in (args.objects or "").split(",") if x]
+    objs = subspace_objects(st["meta"], named or None)
+    if not named:
+        objs = scored_subspaces(objs, args.draws)
     todo = {}
     for obj, info in objs.items():
         space = subspace_space(args.block, obj)
@@ -3110,7 +3138,9 @@ def main() -> None:
     u.add_argument("--block", required=True, help="a projectable block (V, A, L) or <letter>.<tag>")
     u.add_argument("--sub", required=True)
     u.add_argument("--objects", help="comma-separated objects (default: every object with a dimension)")
-    u.add_argument("--backend", default="numpy", help="primal route; torch_cuda for wide objects")
+    u.add_argument("--draws", type=int, help="without --objects: the first N draws of each kind only (default: all)")
+    add_edge_trim_args(u)
+    u.add_argument("--backend", default="numpy", help="the primal route runs on numpy only")
     e = sub.add_parser("equivalence")
     e.add_argument("--space", choices=list(fs_enc.FEATURE_SPACES), required=True)
     e.add_argument("--scenario", default="primary")

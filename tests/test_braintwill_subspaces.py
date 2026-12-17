@@ -102,3 +102,30 @@ def test_cells_read_the_contrast_and_the_draws_and_pooling_finds_a_planted_roi(s
     pooled = ss.pool(pd.DataFrame(cells), 0.90).set_index("roi")
     assert bool(pooled.loc["r1", "above_zero"]) and not bool(pooled.loc["r2", "above_zero"])
     assert "(mean over ROIs)" in pooled.index
+
+
+def test_a_draw_of_the_whole_span_is_its_parents_fit_and_draws_can_be_cut(ss):
+    objs = _objects(n=3)
+    for r in range(3):  # S has the matched dimension itself; each U draw is a smaller span
+        objs[f"S@d{r:03d}"].update(dim=4, draw_of="S")
+        objs[f"U@d{r:03d}"].update(dim=2, draw_of="U")
+        objs[f"S@a.d{r:03d}"].update(draw_of="S")
+    assert ss.h.spans_parent(objs, "S@d001") == "S" and ss.h.spans_parent(objs, "U@d001") == "U@d001"
+    assert ss.h.spans_parent(objs, "ref@d000") == "ref@d000" and ss.h.spans_parent(objs, "U:a") == "U:a"
+    scored = ss.h.scored_subspaces(objs, 2)
+    assert "S" in scored and not any(n.startswith("S@d0") for n in scored)
+    assert {"U@d000", "U@d001", "ref@d001", "S@a.d001", "S@b.d000"} <= set(scored)
+    assert not any(n.endswith("d002") for n in scored)
+    assert len(ss.h.scored_subspaces(objs, None)) == len(objs) - 3
+
+
+def test_plan_reads_the_first_draws_and_the_every_member_shared_space(ss):
+    objs = {**_objects(), "S:all": {"kind": "shared", "dim": 4}}
+    p = ss.plan(objs, 2)
+    assert p["draw_idx"] == [0, 1] and p["shared_all"]
+    combos, _ = ss.combinations(p, {"S": True, "U": True})
+    assert combos["S_draws"] == {"S@d000": 0.5, "S@d001": 0.5}
+    assert combos["S:all_vs_S"] == {"S:all": 1.0, "S": -1.0}
+    assert "S:all" not in ss.combinations(ss.plan(_objects()), {"S": True, "U": True})[0]
+    with pytest.raises(SystemExit, match="holds 3 draws"):
+        ss.plan(objs, 4)
