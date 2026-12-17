@@ -1746,6 +1746,28 @@ def film_block_frames(base: pd.DataFrame, rows: pd.DataFrame, grid: dict[str, in
     return out
 
 
+def words_on_grid(b: pd.DataFrame, tk: pd.DataFrame, n: int, where: str) -> tuple[np.ndarray, np.ndarray]:
+    """One film's chunk rows ``b`` (indexed by ``chunk_idx``) on its ``n`` bins, through its tokens
+    ``tk``: each bin's mean over its tokens' defined chunk values (undefined where no token is), and
+    which bins hold a token. The chunks with a row and the chunks with a token must be the same."""
+    missing = sorted(set(tk["chunk_idx"]) - set(b.index))
+    if missing:
+        raise RuntimeError(f"{where}: chunks {missing[:5]} hold words but have no projection row")
+    extra = sorted(set(b.index) - set(tk["chunk_idx"]))
+    if extra:
+        raise RuntimeError(f"{where}: projection chunks {extra[:5]} hold no word")
+    bins = np.floor(tk["onset"].to_numpy(float) / fs_enc.FRAME_S + 1e-9).astype(int)
+    if bins.min() < 0 or bins.max() >= n:
+        raise RuntimeError(f"{where}: word onsets outside the {n} bins")
+    v = b.loc[tk["chunk_idx"].to_numpy()].to_numpy(np.float64)
+    mean = pd.DataFrame(v).groupby(bins).mean()  # skips undefined values per column
+    w = np.full((n, b.shape[1]), np.nan)
+    w[mean.index.to_numpy()] = mean.to_numpy()
+    on = np.zeros(n, bool)
+    on[bins] = True
+    return w, on
+
+
 def film_block_words(base: pd.DataFrame, tokens: pd.DataFrame, rows: pd.DataFrame,
                      grid: dict[str, int], band: str, wordless: pd.DataFrame | None = None
                      ) -> dict[str, FrameFeatures]:
@@ -1780,23 +1802,8 @@ def film_block_words(base: pd.DataFrame, tokens: pd.DataFrame, rows: pd.DataFram
                 raise RuntimeError(f"{band} {sid}: {len(b)} projection rows for a film with no words")
             x = np.zeros((n, len(comps)))
         else:
-            missing = sorted(set(tk["chunk_idx"]) - set(b.index))
-            if missing:
-                raise RuntimeError(f"{band} {sid}: chunks {missing[:5]} hold words but have no projection row")
-            extra = sorted(set(b.index) - set(tk["chunk_idx"]))
-            if extra:
-                raise RuntimeError(f"{band} {sid}: projection chunks {extra[:5]} hold no word")
-            bins = np.floor(tk["onset"].to_numpy(float) / fs_enc.FRAME_S + 1e-9).astype(int)
-            if bins.min() < 0 or bins.max() >= n:
-                raise RuntimeError(f"{band} {sid}: word onsets outside the {n} bins")
-            v = b.loc[tk["chunk_idx"].to_numpy()].to_numpy(np.float64)
-            mean = pd.DataFrame(v).groupby(bins).mean()  # skips undefined values per column
-            w = np.full((n, len(comps)), np.nan)
-            w[mean.index.to_numpy()] = mean.to_numpy()
-            on = np.zeros(n, bool)
-            on[bins] = True
-            on &= _window_on(r, n)
-            x = text_modulators(w, on)
+            w, on = words_on_grid(b, tk, n, f"{band} {sid}")
+            x = text_modulators(w, on & _window_on(r, n))
         out[sid] = FrameFeatures(sid, np.arange(n) * fs_enc.FRAME_S, x, fs_enc.FRAME_S,
                                  {band: slice(0, x.shape[1])})
     return out
@@ -2875,6 +2882,11 @@ def read_subspace_projection(path: Path) -> tuple[pd.DataFrame, dict]:
     return w, meta
 
 
+def projection_keys(base: pd.DataFrame) -> list[str]:
+    """A projection's row keys: film and transcript chunk (L), or film and time (V, A)."""
+    return ["stimulus_id", "chunk_idx" if "chunk_idx" in base.columns else "time"]
+
+
 def speed_draws_path(proj: Path) -> Path:
     """Where ``speed_draws.py`` writes a subspace projection's speed-matched draws."""
     return Path(proj).with_name(Path(proj).name.removesuffix(".parquet") + ".speed.parquet")
@@ -2895,8 +2907,8 @@ def add_speed_draws(base: pd.DataFrame, meta: dict, proj: Path) -> tuple[pd.Data
     if side["projection_stamp"] != projection_stamp(proj):
         raise SystemExit(f"{path} was made from another version of {proj}; rerun speed_draws.py")
     extra = pd.read_parquet(path)
-    keys = ["stimulus_id", "time"]
-    if not extra[keys].reset_index(drop=True).equals(base[keys].reset_index(drop=True)):
+    keys = projection_keys(base)
+    if projection_keys(extra) != keys or not extra[keys].reset_index(drop=True).equals(base[keys].reset_index(drop=True)):
         raise SystemExit(f"{path}: its rows are not {proj}'s")
     merged = pd.concat([base.reset_index(drop=True), extra.drop(columns=keys)], axis=1)
     sub = meta["subspaces"]

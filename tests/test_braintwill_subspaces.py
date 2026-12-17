@@ -284,6 +284,71 @@ def test_speed_draws_join_the_projection_they_were_made_from(ss, sd, tmp_path):
         ss.h.add_speed_draws(base, meta, proj)
 
 
+def _spoken(rng, films=4, n=400, chunk=4):
+    """A chunk-keyed S (3 slow) and U (12): one word every second, ``chunk`` words a chunk, plus one
+    chunk per film that no token can place."""
+    per = n // 2 // chunk
+    base, tokens, wordless = [], [], []
+    for f in range(films):
+        x = np.hstack([_ar(rng, per + 1, np.full(3, 0.5)), _ar(rng, per + 1, np.linspace(-0.6, 0.98, 12))])
+        cols = [f"S__{j:03d}" for j in range(3)] + [f"U__{j:03d}" for j in range(12)]
+        base.append(pd.DataFrame(x, columns=cols).assign(stimulus_id=f"film-{f}", chunk_idx=np.arange(per + 1)))
+        tokens.append(pd.DataFrame({"stimulus_id": f"film-{f}", "chunk_idx": np.repeat(np.arange(per), chunk),
+                                    "onset": np.arange(per * chunk) * 1.0 + 0.2}))
+        wordless.append({"stimulus_id": f"film-{f}", "chunk_idx": per})
+    words = {"tokens": pd.concat(tokens, ignore_index=True), "wordless": pd.DataFrame(wordless),
+             "grid": {f"film-{f}": n for f in range(films)}}
+    return pd.concat(base, ignore_index=True), words
+
+
+def test_a_chunk_keyed_blocks_speed_is_read_where_the_harness_places_its_words(ss, sd):
+    h = ss.h
+    base, words = _spoken(np.random.default_rng(6), films=2)
+    cols = [f"U__{j:03d}" for j in range(12)]
+    x, film, time = sd.placed_words(base[cols].to_numpy(), base, words["tokens"], words["wordless"], words["grid"])
+    rows = pd.DataFrame({"stimulus_id": ["film-0", "film-1"]})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(h, "_window_on", lambda r, n: np.ones(n, bool))  # a window over the whole film
+        seen = h.film_block_words(base[["stimulus_id", "chunk_idx"] + cols], words["tokens"], rows, words["grid"],
+                                  "U", words["wordless"])
+    for f in ("film-0", "film-1"):
+        np.testing.assert_allclose(x[film == f], seen[f].x, atol=1e-6)  # the harness keeps float32
+        np.testing.assert_array_equal(time[film == f], seen[f].times)
+    assert not x[1::2].any() and x[::2].any()  # words on even bins, silence between them
+    w = np.linalg.qr(np.random.default_rng(0).standard_normal((12, 3)))[0]
+    mixed = sd.placed_words(base[cols].to_numpy() @ w, base, words["tokens"], words["wordless"], words["grid"])[0]
+    np.testing.assert_allclose(mixed, x @ w, atol=1e-12)  # placing a draw is drawing from the placed
+    trimmed = sd.placed_words(base[cols].to_numpy(), base, words["tokens"], words["wordless"], words["grid"], 5.0, True)[0]
+    assert not trimmed[film == "film-0"][:10].any()
+    np.testing.assert_allclose(trimmed[film == "film-0"].sum(axis=0), 0, atol=1e-9)  # centred over the words kept
+
+
+def test_chunk_keyed_draws_reach_s_speed_and_join_their_projection(ss, sd, tmp_path):
+    import json
+
+    base, words = _spoken(np.random.default_rng(7))
+    objs = {"S": {"kind": "shared", "dim": 3}, "U": {"kind": "unique-union", "dim": 12}}
+    table, out, speeds = sd.build(base, objs, 2, 5.0, True, words)
+    assert list(table.columns[:2]) == ["stimulus_id", "chunk_idx"] and len(table) == len(base)
+    assert speeds["speed_S"] > speeds["speed_U"]
+    for name, o in out.items():
+        x = table[[f"{name}__{j:03d}" for j in range(3)]].to_numpy()
+        got = sd.span_speed(*sd.speed_moments(*sd.placed_words(x, base, words["tokens"], words["wordless"], words["grid"],
+                                                               5.0, True), 0.5, 5.0, True))
+        assert got == pytest.approx(speeds["speed_S"], abs=1e-3) and o["speed"] == pytest.approx(got)
+    proj = tmp_path / "movies_L.x.parquet"
+    base.to_parquet(proj)
+    path = ss.h.speed_draws_path(proj)
+    table.to_parquet(path)
+    path.with_suffix(".json").write_text(json.dumps({"projection_stamp": ss.h.projection_stamp(proj), "objects": out}))
+    merged, _ = ss.h.add_speed_draws(base, {"subspaces": {"objects": objs}}, proj)
+    assert ss.h.subspace_columns(merged, "U@slow.d001", 3) and "chunk_idx" in merged
+    with pytest.raises(SystemExit, match="its rows are not"):
+        ss.h.add_speed_draws(base.iloc[::-1], {"subspaces": {"objects": objs}}, proj)
+    with pytest.raises(SystemExit, match="films' words"):
+        sd.build(base, objs, 1, 5.0, True)
+
+
 def test_the_speed_matched_contrast_is_read_and_pooled_beside_the_first(ss):
     from braintwill.encoding import draw_counts
 
