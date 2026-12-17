@@ -1589,11 +1589,11 @@ class TestCatalogAnnotation:
     def test_duckdb_import_failure_renders_without_counts(
             self, cataloged, capsys, monkeypatch):
         monkeypatch.setattr(mmmview, "_catalog_note_sent", False)
-        # hide an already-imported module too: `from core import catalog`
-        # reads the package attribute before sys.modules
-        import core
-        monkeypatch.delattr(core, "catalog", raising=False)
-        monkeypatch.setitem(sys.modules, "core.catalog", None)
+        # hide an already-imported module too: `from mmmget._lib import
+        # catalog` reads the package attribute before sys.modules
+        import mmmget._lib
+        monkeypatch.delattr(mmmget._lib, "catalog", raising=False)
+        monkeypatch.setitem(sys.modules, "mmmget._lib.catalog", None)
         model = mmmview.browse_model(cataloged.bids, cataloged)
         assert _subdir(model, "sub-01")["counts"] is None
         assert "catalog annotation skipped" in capsys.readouterr().err
