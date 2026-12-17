@@ -226,8 +226,10 @@ def run_score(args: argparse.Namespace, log=print) -> Path:
         tb_runs, tb_feats = tb_inputs(s, args.spaces)
     if train.empty and args.train != "tb":
         raise ValueError(f"sub-{s}: no training films")
-    held = keyed(windows, s, "heldout")
-    rep = keyed(windows, s, "heldout_repeat")
+    if not train.empty:
+        train = fm.film_volumes(train, cleaned)
+    held = fm.film_volumes(keyed(windows, s, "heldout"), cleaned)
+    rep = fm.film_volumes(keyed(windows, s, "heldout_repeat"), cleaned)
     if set(train["stimulus_id"]) & (set(held["stimulus_id"]) | set(rep["stimulus_id"])):
         raise ValueError("a test film is in the training set")
 
@@ -265,7 +267,7 @@ def run_score(args: argparse.Namespace, log=print) -> Path:
         del model, pred
 
     if args.train == "pool":  # the data ceiling does not depend on the encoder: score it once per subject
-        other = keyed(windows, s, "dropped_repeat")
+        other = fm.film_volumes(keyed(windows, s, "dropped_repeat"), cleaned)
         dropped = measured(other, cleaned)
         for ref, a, tgt, tpl in ceiling_pairs(rep, other, data, dropped):
             frames.append(sc.m2b_segments(tgt, tpl, regions).assign(model=f"ceiling-{ref}", set=f"repeat@{a}"))
@@ -280,7 +282,7 @@ def run_score(args: argparse.Namespace, log=print) -> Path:
                        "adds the within-subject data ceiling on the repeat pool",
         "job": {"train": args.train, "target": s,
                 **({"scenario": args.scenario, "pct": args.pct, "draw": args.draw} if args.train == "partition" else {})},
-        "spaces": info,
+        "spaces": info, "frame_placement": enc.FRAME_PLACEMENT,
         **({"training_runs": list(tb_runs["stem"]), "register": "tb-enc-ts"} if args.train == "tb"
            else {"training_films": sorted(train["stimulus_id"].unique())}),
         "test": {"heldout": held_keys, "repeat": {str(a): ks for a, ks in rep_keys.items()}},

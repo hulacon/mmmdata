@@ -28,6 +28,12 @@ frames, and a span that does not is an error, never a filled value. Probe
 clips get a virtual volume grid from clip time 0, keeping only the volumes
 whose every delay lands on the clip.
 
+Film volumes are read through mmmget (``films.film_volumes``) and a film's frames
+are placed on the run as mmmget places them: its onset snaps to the nearest
+0.5 s bin (``placed_onset``). The encoding harness uses the same functions. Routes
+and scores made before 2026-12-16 used the exact onset; their sidecars name no
+``frame_placement``.
+
 Ridge (himalaya): features z-scored on the training rows, one linear kernel
 per band, per-vertex hyperparameters by grouped CV over films (5 folds). One
 band: ``KernelRidgeCV`` over ``ALPHAS``; several: ``MultipleKernelRidgeCV``
@@ -271,6 +277,36 @@ def film_volume_starts(onset: float, start: int, n: int, tr: float) -> np.ndarra
     return np.arange(start, start + n) * tr - onset
 
 
+#: Where a film's frames sit on the run: mmmget's rule. Named in the encoding harness's films key and
+#: in every route and score sidecar, so scores made under different rules are never mixed.
+FRAME_PLACEMENT = "film onset snapped to the nearest bin"
+#: The rule before 2026-12-16 (a frame goes to the volume holding its start). A sidecar that names no
+#: rule was made under it.
+EXACT_ONSET = "exact film onset"
+
+
+def placed_onset(onset: float) -> float:
+    """The run-time bin start a film's first frame sits at: its onset's nearest ``FRAME_S`` bin.
+
+    mmmget's placement (``mmmget._tr``): a run bin belongs to the film when the film covers at
+    least half of it, so a frame lands where most of it was shown. Everything on the film's grid
+    (frames, words, cuts) moves with it. The volumes read and the responses do not depend on it.
+    """
+    w = FRAME_S
+    return float(np.ceil(float(onset) / w - 0.5 - 1e-9) * w)
+
+
+def placed_volume_starts(r, tr: float) -> np.ndarray:
+    """Film-time start of each of window row ``r``'s volumes, on the film's placed frame grid."""
+    return film_volume_starts(placed_onset(r.onset), int(r.start), int(r.n), tr)
+
+
+def placed_end(play_s: float) -> float:
+    """The end of a film's final frame: the bound on what a volume may read. The final frame is
+    usually partial, and a placed grid can end a volume's read with that frame, after ``play_s``."""
+    return float(np.ceil(float(play_s) / FRAME_S - 1e-9) * FRAME_S)
+
+
 def probe_volume_starts(f: Features, tr: float, delays=DELAYS_TR) -> np.ndarray:
     """A virtual volume grid from clip time 0, keeping volumes whose every delay lands on the clip."""
     end = f.times[-1] + FRAME_S
@@ -363,16 +399,24 @@ class Encoder:
 # verbs
 # ---------------------------------------------------------------------------
 
-def film_design(windows_rows, cache_root: Path, space: str, cleaned_root: Path, delays=DELAYS_TR
-                ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, slice]]:
-    """Stack the FIR design, the measured window series and film groups over showings."""
+def film_design(windows_rows, cache_root: Path, space: str, cleaned_root: Path, delays=DELAYS_TR,
+                placed: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, slice]]:
+    """Stack the FIR design, the measured window series and film groups over showings.
+
+    Frames are placed by ``FRAME_PLACEMENT``. ``placed=False`` is ``EXACT_ONSET``, read only to
+    refit an encoder whose route was built under it.
+    """
     import films as fm
 
     xs, ys, groups, bands, runs = [], [], [], None, {}
     for r in windows_rows.itertuples(index=False):
         f = load_features(cache_path(cache_root, space, r.stimulus_id))
-        x, bands = delayed(f, film_volume_starts(r.onset, r.start, r.n, r.repetition_time), r.repetition_time,
-                           delays, end=r.play_s)
+        tr = r.repetition_time
+        if placed:
+            starts, end = placed_volume_starts(r, tr), placed_end(r.play_s)
+        else:
+            starts, end = film_volume_starts(r.onset, r.start, r.n, tr), r.play_s
+        x, bands = delayed(f, starts, tr, delays, end=end)
         xs.append(x)
         ys.append(fm.film_series(r, cleaned_root, runs))
         groups += [r.stimulus_id] * r.n
@@ -410,8 +454,9 @@ def _zscore_film_windows(y: np.ndarray, groups: np.ndarray) -> np.ndarray:
 
 
 def _job_films(paths: Paths, args: argparse.Namespace):
-    """One subject's alignment-film windows for one partition job."""
+    """One subject's alignment-film windows for one partition job, with their volumes through mmmget."""
     import films as fm
+    import grayordinates as go
     import partitions as pt
 
     windows = fm.load_windows(paths.derivatives)
@@ -420,8 +465,9 @@ def _job_films(paths: Paths, args: argparse.Namespace):
                 & (parts["target"] == args.target) & (parts["subject"] == args.sub) & (parts["use"] != "tuning")]
     if len(job) != pt.N_FILMS:
         sys.exit(f"partition job resolves to {len(job)} alignment films, expected {pt.N_FILMS}")
-    return windows[(windows["sub"] == args.sub) & (windows["role"] == "alignment")
+    rows = windows[(windows["sub"] == args.sub) & (windows["role"] == "alignment")
                    & windows["stimulus_id"].isin(job["stimulus_id"])]
+    return fm.film_volumes(rows, go.tree_root(paths.derivatives))
 
 
 def roll_within_windows(y: np.ndarray, groups: np.ndarray, k: int | str) -> np.ndarray:
@@ -464,7 +510,7 @@ def cmd_fit(args: argparse.Namespace) -> None:
         "train": {"films": int(len(rows)), "volumes": int(x.shape[0]), "features": int(x.shape[1]),
                   "bands": {b: s.stop - s.start for b, s in bands.items()}},
         "probe": {"clips": len(sizes), "volumes": int(xp.shape[0])},
-        "diagnostics": e.diagnostics_,
+        "diagnostics": e.diagnostics_, "frame_placement": FRAME_PLACEMENT,
         "seconds": {"load": round(t_load, 1), "fit": round(t_fit, 1), "predict_probe": round(t_pred, 1)},
         "backend": args.backend,
     }
@@ -497,7 +543,7 @@ def cmd_lagcheck(args: argparse.Namespace) -> None:
                                                         "target": args.target},
         "delays_tr": list(DELAYS_TR), "shift_sign": "k > 0 pairs features with the response k TRs later",
         "train": {"films": int(len(rows)), "volumes": int(x.shape[0]), "features": int(x.shape[1])},
-        "per_shift": per_shift, "backend": args.backend,
+        "per_shift": per_shift, "frame_placement": FRAME_PLACEMENT, "backend": args.backend,
     }
     dest = paths.derivatives / "functional_space" / "dryrun" / f"lagcheck_{args.space}_sub-{args.sub}.json"
     dest.parent.mkdir(parents=True, exist_ok=True)

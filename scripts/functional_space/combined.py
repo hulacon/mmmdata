@@ -435,6 +435,7 @@ def run_job(args: argparse.Namespace, log=print) -> Path:
         "template_subjects": template_subs,
         "blocks": {n: {"route_dir": str(d), "gram_parts": list(prts), "scale_c": c}
                    for (n, d, prts), c in zip(specs, coefs)},
+        "frame_placement": sr.route_placement(dict((n, d) for n, d, _ in specs)["stimulus"]),
         "full_model": "+".join(names),
         "selection": chosen,
         "weight_step": WEIGHT_STEP, "lam_grid": [float(v) for v in pr.LAMBDA_GRID],

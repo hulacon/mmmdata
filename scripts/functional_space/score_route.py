@@ -660,15 +660,26 @@ def arm_name(name: str, space: str) -> str:
     return name.replace("combined", f"combined-{space}", 1) if name.startswith("combined") else name
 
 
-def build_models(job: dict, template_subs: list[str], n: int, n_jobs: int, cleaned: Path, log=print,
-                 arm: str = "ebind") -> tuple[dict, dict]:
-    """Every model a partition job scores.
+#: The stimulus routes each arm scores together.
+ARM_SPACES = {"ebind": ("ebind", "vgg19"), "psytwill": ("psytwill", "ebind"), "tv": ("psytwill", "ebind")}
 
-    ebind arm: anatomical, the combined faces, VGG19 tuned alone, SRM/PCA if defined.
-    psytwill arm: anatomical, every combined-psytwill face (combined ones renamed
-    combined-psytwill*), and combined-EBind's full model and stimulus face as
-    ``combined-ebind`` / ``stimulus-ebind``, refitted exactly as the ebind arm does.
-    """
+
+def one_placement(job: dict, spaces: tuple[str, ...]) -> str:
+    """The frame placement shared by a job's stimulus routes. Routes built under different rules are
+    refused: a difference between them would be partly the rule's."""
+    import stimulus_route as sr
+
+    got = {sp: sr.route_placement(sr.out_dir(job["derivatives"], sp, job["scenario"], job["pct"], job["draw"],
+                                             job["target"])) for sp in spaces}
+    if len(set(got.values())) != 1:
+        raise ValueError(f"stimulus routes differ in frame placement: {got}; rebuild the older one "
+                         "(stimulus_route.py fit, then combined.py)")
+    return got[spaces[0]]
+
+
+def _arm_models(job: dict, template_subs: list[str], n: int, n_jobs: int, cleaned: Path, log=print,
+                arm: str = "ebind") -> tuple[dict, dict]:
+    """``build_models``' work, per arm."""
     import combined as cb
 
     models: dict = {"anatomical": None}
@@ -706,6 +717,26 @@ def build_models(job: dict, template_subs: list[str], n: int, n_jobs: int, clean
         models.update(m)
         info.update(i)
     del y
+    return models, info
+
+
+def build_models(job: dict, template_subs: list[str], n: int, n_jobs: int, cleaned: Path, log=print,
+                 arm: str = "ebind") -> tuple[dict, dict]:
+    """Every model a partition job scores.
+
+    ebind arm: anatomical, the combined faces, VGG19 tuned alone, SRM/PCA if defined.
+    psytwill arm: anatomical, every combined-psytwill face (combined ones renamed
+    combined-psytwill*), and combined-EBind's full model and stimulus face as
+    ``combined-ebind`` / ``stimulus-ebind``, refitted exactly as the ebind arm does.
+
+    The arm's stimulus routes must share one frame placement (``one_placement``), recorded on
+    every model built from one.
+    """
+    placement = one_placement(job, ARM_SPACES[arm])
+    models, info = _arm_models(job, template_subs, n, n_jobs, cleaned, log, arm)
+    for name, rec in info.items():
+        if name.startswith(("stimulus-", "combined")) and "minus-stimulus" not in name:
+            rec["frame_placement"] = placement
     return models, info
 
 
@@ -1172,22 +1203,25 @@ def m4_residuals(job: dict, subs: list[str], space: str, backend: str, log=print
 
     The encoder is refitted exactly as the stimulus route fitted it (the job's
     alignment films, per-window z-scored); predictions are centred per window,
-    as the route centred them.
+    as the route centred them. Frames are placed by the rule the route recorded.
     """
     import cha
     import encoding as enc
+    import films as fm
     import stimulus_route as sr
 
     cleaned = cha.Paths().cleaned
     cache = enc.Paths().cache
     align = sr.job_films(job["parts"], job["windows"], job["scenario"], job["pct"], job["draw"], job["target"])
+    placed = sr.route_placement(sr.out_dir(job["derivatives"], space, job["scenario"], job["pct"], job["draw"],
+                                           job["target"])) == enc.FRAME_PLACEMENT
     w = job["windows"]
-    out, diag = {}, {}
+    out, diag = {}, {"frame_placement": enc.FRAME_PLACEMENT if placed else enc.EXACT_ONSET}
     for s in subs:
-        x, y, groups, bands = enc.film_design(align[s], cache, space, cleaned)
+        x, y, groups, bands = enc.film_design(fm.film_volumes(align[s], cleaned), cache, space, cleaned, placed=placed)
         model = enc.Encoder(bands, backend=backend).fit(x, enc._zscore_film_windows(y, groups), groups)
-        held = w[(w["sub"] == s) & (w["role"] == "heldout")]
-        xh, yh, gh, _ = enc.film_design(held, cache, space, cleaned)
+        held = fm.film_volumes(w[(w["sub"] == s) & (w["role"] == "heldout")], cleaned)
+        xh, yh, gh, _ = enc.film_design(held, cache, space, cleaned, placed=placed)
         res = enc._zscore_film_windows(yh, gh) - sr.center_blocks(model.predict(xh), gh)
         out[s] = {sid: res[gh == sid] for sid in held["stimulus_id"]}
         diag[f"sub-{s}"] = model.diagnostics_
@@ -1254,7 +1288,7 @@ def run_m4(args: argparse.Namespace, log=print) -> Path:
             proj = project_all(models, data, template_subs, args.target)
             _, a, cols = score_set(data[args.target], proj, networks)
             frames.append(a.assign(space=space, kind=kind))
-        info[space] = {"lam": lam, "encoders": diag, "n_columns": cols}
+        info[space] = {"lam": lam, "frame_placement": diag.pop("frame_placement"), "encoders": diag, "n_columns": cols}
         del res, resid
 
     dest = out_dir(paths.derivatives, args.scenario, args.pct, args.draw, args.target, args.arm)
