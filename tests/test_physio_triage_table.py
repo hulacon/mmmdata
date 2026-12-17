@@ -210,3 +210,12 @@ def test_generator_checks_interpreter_before_touching_files(monkeypatch, tmp_pat
 def test_rerecon_physiolog_maps_to_its_task_and_run(series, expected):
     """A scanner re-reconstruction ("_RR") is the same task and run."""
     assert gi._physio_series_to_bids(series) == expected
+
+
+@pytest.mark.parametrize("series", [
+    "Series_08_fixation_calibration_PhysioLog",
+    "Series_08_cued_recall_fixation_PhysioLog",
+])
+def test_both_fixation_scan_names_map_to_one_task(series):
+    """The calibration scan is saved under a session-specific name; same task."""
+    assert gi._physio_series_to_bids(series) == ("fixation", None)

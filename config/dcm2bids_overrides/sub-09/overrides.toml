@@ -147,3 +147,36 @@ note = "TBretrieval runs 1-4 only as _RR re-reconstructions"
 2 = "cued_recall_retrieval_run2_RR"
 3 = "cued_recall_retrieval_run3_RR"
 4 = "cued_recall_retrieval_run4_RR"
+
+# =============================================================================
+# ses-18: Trial-based, last session — plus an extra fixation localizer
+# =============================================================================
+# From this cohort on, the eye-tracking calibration is run here as well as in
+# ses-30. Same task, saved under the session's own `cued_recall_` prefix.
+[ses-18]
+note = "Last trial-based session: fixation, math, resting, retrieval (2 runs)"
+
+[[ses-18.tasks]]
+task_label = "fixation"
+protocol_base = "cued_recall_fixation"
+fmap_group = "encoding"
+has_sbref = true
+
+[[ses-18.tasks]]
+task_label = "TBmath"
+protocol_base = "cued_recall_math"
+fmap_group = "encoding"
+has_sbref = true
+
+[[ses-18.tasks]]
+task_label = "TBresting"
+protocol_base = "cued_recall_resting"
+fmap_group = "retrieval"
+has_sbref = true
+
+[[ses-18.tasks]]
+task_label = "TBretrieval"
+protocol_base = "cued_recall_retrieval_run{n}"
+fmap_group = "retrieval"
+runs = 2
+has_sbref = true
