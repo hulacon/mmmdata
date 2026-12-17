@@ -129,3 +129,42 @@ def test_plan_reads_the_first_draws_and_the_every_member_shared_space(ss):
     assert "S:all" not in ss.combinations(ss.plan(_objects()), {"S": True, "U": True})[0]
     with pytest.raises(SystemExit, match="holds 3 draws"):
         ss.plan(objs, 4)
+
+
+def test_the_union_can_be_gated_on_its_members(ss):
+    gate = {"S": True, "U": False, "U:a": True, "U:b": True, "U:c": None}
+    assert ss.union_gate(gate, ["a", "b"])
+    assert not ss.union_gate({**gate, "U:b": False}, ["a", "b"]) and not ss.union_gate(gate, [])
+
+
+def test_volumes_reading_only_undefined_frames_are_dropped_and_windows_split(ss):
+    h = ss.h
+    cols = ["S__000", "U__000"]
+    base = pd.DataFrame({"stimulus_id": "f", "time": np.arange(80) * 0.5, "S__000": 1.0, "U__000": 2.0})
+    base.loc[30:37, "U__000"] = np.nan  # U unplaced from 15 to 19 s, S placed there
+    masked = h.mask_incomplete(base)
+    assert masked.loc[30:37, cols].isna().all().all() and masked[cols].notna().all(axis=1).sum() == 72
+    assert h.mask_incomplete(base.fillna(0)).equals(base.fillna(0)) and base["S__000"].notna().all()
+    from braintwill.encoding.design import FrameFeatures, Refusal, binned
+
+    f = FrameFeatures("f", np.arange(80) * 0.5, masked[cols].to_numpy(float), 0.5, {"x": slice(0, 2)})
+    tr, delays, starts = 1.5, [3, 4], 6.0 + np.arange(20) * 1.5
+    keep = h.defined_volumes(f, starts, tr, delays)
+    for s, k in zip(starts, keep):  # exactly the volumes braintwill's binning refuses
+        try:
+            for d in delays:
+                binned(f, np.array([s - d * tr]), tr)
+            assert k, s
+        except Refusal:
+            assert not k, s
+    assert 0 < (~keep).sum() < 5
+    rows = pd.DataFrame([{"stimulus_id": "f", "start": 10, "n": 20, "series": "x"}])
+    cut = h.keep_volumes(rows, {"f": keep})
+    assert len(cut) == 2 and cut["n"].sum() == keep.sum() and list(cut.columns) == list(rows.columns)
+    vols = np.concatenate([np.arange(r.start, r.start + r.n) for r in cut.itertuples()])
+    np.testing.assert_array_equal(vols, 10 + np.flatnonzero(keep))
+    reg = h.mark_dropped_volumes({"name": "films"}, rows, {"f": keep})["undefined_volumes_dropped"]
+    assert reg["n"] == (~keep).sum()
+    assert reg != h.mark_dropped_volumes({}, rows, {"f": np.roll(keep, 1)})["undefined_volumes_dropped"]
+    with pytest.raises(RuntimeError, match="no volume is left"):
+        h.keep_volumes(rows, {"f": np.zeros(20, bool)})

@@ -69,8 +69,9 @@ def recorded_variant(variant: str) -> str:
 #: reads IQMs takes its tree from here, never spells ``mriqc``. Set it in the
 #: same change as a rename of the tree on disk. What *writes* or checks the
 #: tree a pipeline run fills (``run_mriqc``, the pipeline validator) uses
-#: ``derivatives/mriqc`` whatever this says.
-DEFAULT_MRIQC: str = "mriqc"
+#: ``derivatives/mriqc`` whatever this says. While it is ``mriqc_v1``,
+#: ``derivatives/mriqc`` may be PARTIAL.
+DEFAULT_MRIQC: str = "mriqc_v1"
 
 
 DEFAULT_SPACE: str = "MNI152NLin2009cAsym_res-2"
