@@ -969,13 +969,16 @@ def cmd_restore(args) -> int:
 def report_files(roots: Roots, subject: str) -> list[Path]:
     sub = f"sub-{subject}"
     out: list[Path] = []
-    out += sorted((roots.deriv / "mriqc").glob(f"{sub}_*_T1w.html"))
-    out += sorted((roots.deriv / "mriqc").glob(f"{sub}_*_T2w.html"))
-    # the HTML is a wrapper: the mosaics (a 2 mm axial stack through the whole
-    # head + sagittal profiles) are separate SVGs under <sub>/figures/
-    mriqc_figs = roots.deriv / "mriqc" / sub / "figures"
-    if mriqc_figs.is_dir():
-        out += sorted(p for p in mriqc_figs.iterdir() if p.name.endswith(("_T1w.svg", "_T2w.svg")))
+    # every MRIQC tree, not only the one readers default to: an earlier
+    # version's reports, kept under mriqc_v1, can show a face just as well
+    for tree in (roots.deriv / name for name in ("mriqc", "mriqc_v1")):
+        out += sorted(tree.glob(f"{sub}_*_T1w.html"))
+        out += sorted(tree.glob(f"{sub}_*_T2w.html"))
+        # the HTML is a wrapper: the mosaics (a 2 mm axial stack through the whole
+        # head + sagittal profiles) are separate SVGs under <sub>/figures/
+        mriqc_figs = tree / sub / "figures"
+        if mriqc_figs.is_dir():
+            out += sorted(p for p in mriqc_figs.iterdir() if p.name.endswith(("_T1w.svg", "_T2w.svg")))
     # fMRIPrep anat figures: only the dseg ones render the face (a few
     # sagittal profile panels). `desc-reconall_T1w.svg` draws on the
     # brain-extracted volume and the `space-MNI…` figures sit inside the MNI
