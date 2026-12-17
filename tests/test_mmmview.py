@@ -913,15 +913,15 @@ class TestCli:
         shim = REPO_ROOT / "bin" / "mmmview"
         assert shim.exists() and shim.stat().st_mode & 0o111
         text = shim.read_text()
-        assert ".venv/bin/python" in text and "src/python/mmmview.py" in text
+        assert ".venv/bin/python" in text and "src/python/mmmview/__main__.py" in text
 
     def test_installed_command_is_declared(self):
         """pip install of mmmdata puts `mmmview` on PATH: the console script
-        names cli(), and setup.py ships the top-level module."""
+        names cli(), and setup.py ships the package."""
         import tomllib
         meta = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
         assert meta["project"]["scripts"]["mmmview"] == "mmmview:cli"
-        assert 'py_modules=["mmmview"]' in (REPO_ROOT / "setup.py").read_text()
+        assert '"mmmview"' in (REPO_ROOT / "setup.py").read_text()
 
     def test_installed_command_sets_the_group_writable_umask(self, monkeypatch):
         """The console script has no bin/mmmview around it, so cli() sets

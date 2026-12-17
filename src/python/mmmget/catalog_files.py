@@ -46,7 +46,7 @@ from typing import Any, Optional, Sequence
 
 import pandas as pd
 
-from core import catalog
+from ._lib import catalog
 
 from . import _config
 from .provenance import record

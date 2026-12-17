@@ -8,8 +8,8 @@
 # and tmp_path. Tests marked `requires_dataset` skip themselves
 # (conftest.py); they are the cluster's job, not CI's.
 #
-# Dependencies come from pyproject.toml (the `test` extra), the one list
-# every consumer installs from. Everything there is pip-installable and
+# Dependencies come from pyproject.toml (the `pipeline` and `test` extras),
+# the one list every consumer installs from. Everything there is pip-installable and
 # CPU-only -- no torch, which is why the stimulus-feature work is not in
 # scope for this workflow.
 
@@ -59,7 +59,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[test]"
+          pip install -e ".[pipeline,test]"
 
       - name: Confirm the runner has neither GPFS nor SLURM
         # If either appeared, the suite would silently start exercising a
@@ -69,8 +69,8 @@ jobs:
           ! command -v sbatch >/dev/null || { echo "SLURM present on runner"; exit 1; }
 
       - name: Test (off-cluster tier)
-        # No PYTHONPATH: the editable install puts src/python on the path.
-        # A clone with no install relies on conftest.py's bootstrap instead.
+        # No PYTHONPATH: conftest.py puts src/python on the path. The
+        # editable install covers only the three shipped packages.
         run: pytest -q -rs
 
       - name: MCP launcher starts off-cluster
@@ -81,21 +81,29 @@ jobs:
           MMMDATA_MCP_PYTHON: python
         run: bin/mmmdata-mcp --list-toolsets
 
-      - name: A pinned install works without a clone
-        # What a project gets from `mmmdata @ git+...@<ref>`: a wheel, run
-        # from outside the checkout, so config comes from the packaged
-        # base.toml and nothing can be found by walking up to the repo.
+      - name: The PyPI package works without a clone
+        # What `pip install mmmdata` gets: the wheel, in a clean environment
+        # with only its own requirements, run from outside the checkout, so
+        # config comes from the packaged base.toml and nothing can be found
+        # by walking up to the repo. Three import names and no others.
         run: |
           pip wheel --no-deps -w "$RUNNER_TEMP/wheel" .
-          python -m venv "$RUNNER_TEMP/pinned"
-          "$RUNNER_TEMP/pinned/bin/pip" install --quiet "$RUNNER_TEMP"/wheel/*.whl
+          python -m venv "$RUNNER_TEMP/slim"
+          "$RUNNER_TEMP/slim/bin/pip" install --quiet "$RUNNER_TEMP"/wheel/*.whl
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/pinned/bin/python" - <<'PY'
-          from core.config import _find_config_dir, load_config
-          import mmmget
+          "$RUNNER_TEMP/slim/bin/mmmview" --help > /dev/null
+          "$RUNNER_TEMP/slim/bin/python" - <<'PY'
+          import importlib.metadata as md, importlib.util
+          top = set(md.distribution("mmmdata").read_text("top_level.txt").split())
+          assert top == {"mmmget", "mmmview", "resultsview"}, top
+          for absent in ("core", "neuroimaging", "stimuli", "folderview", "bids", "nilearn"):
+              assert importlib.util.find_spec(absent) is None, absent
+          from mmmget._lib.config import _find_config_dir, load_config
+          import mmmget, mmmview
           from resultsview import page
-          assert _find_config_dir().parts[-2:] == ("core", "default_config")
+          assert _find_config_dir().parts[-2:] == ("_lib", "default_config")
           assert load_config()["paths"]["bids_project_dir"]
           assert (page.VENDOR_DIR / "vega.min.js").is_file()
-          print("pinned install OK, mmmget", mmmget.__version__)
+          assert (mmmview.viewer.VENDOR_DIR / "niivue.umd.js").is_file()
+          print("slim install OK, mmmdata", md.version("mmmdata"))
           PY

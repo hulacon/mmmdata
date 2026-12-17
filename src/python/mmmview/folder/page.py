@@ -25,7 +25,7 @@ from html import escape as E
 from pathlib import Path
 from typing import Callable
 
-from neuroimaging.constants import default_mriqc, default_variant
+from mmmget._lib.constants import default_mriqc, default_variant
 
 from .describe import DOCS, describe
 

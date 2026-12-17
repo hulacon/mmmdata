@@ -27,17 +27,17 @@ from .constants import DEFAULT_QC_SETTINGS
 # ---------------------------------------------------------------------------
 
 def _load_config_module():
-    """Import ``core.config`` without executing the ``core`` package init.
+    """Import the config loader without executing any package init.
 
-    ``core/__init__.py`` pulls in pybids-dependent helpers, so a plain
-    ``from core.config import load_config`` raises ImportError anywhere
-    pybids is absent. Loading the module from its path keeps the QC
+    ``core/__init__.py`` pulls in pybids-dependent helpers and ``mmmget``'s
+    init pulls in pandas, so a plain ``from core.config import load_config``
+    can raise ImportError where an optional dependency is absent. Loading the module from its path keeps the QC
     thresholds readable regardless of which optional dependencies are
     installed.
     """
     import importlib.util
 
-    config_py = Path(__file__).resolve().parents[1] / "core" / "config.py"
+    config_py = Path(__file__).resolve().parents[1] / "mmmget" / "_lib" / "config.py"
     spec = importlib.util.spec_from_file_location(
         "_mmmdata_core_config", config_py
     )

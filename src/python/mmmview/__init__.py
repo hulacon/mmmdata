@@ -1,6 +1,5 @@
-#!/usr/bin/env python3
 """
-mmmview.py — one path into the dataset in, the right interactive view out.
+mmmview — one path into the dataset in, the right interactive view out.
 
     mmmview [DIR]
     mmmview PATH [--no-open] [--out-dir DIR] [--underlay NII | --mesh SURF]
@@ -147,13 +146,11 @@ from pathlib import Path
 
 import numpy as np
 
-# A top-level module beside the packages it uses: installed, they are on the
-# path; run as a file (bin/mmmview), Python puts this directory first.
-from folderview import page as folderpage
-from folderview.server import Access
-from neuroimaging import viewer
-from neuroimaging.constants import default_variant
-from neuroimaging.fmriprep_names import SUFFIXES
+from .folder import page as folderpage
+from .folder.server import Access
+from . import viewer
+from mmmget._lib.constants import default_variant
+from mmmget._lib.fmriprep_names import SUFFIXES
 from resultsview import page as resultspage
 
 EXIT_UNPLACEABLE = 2
@@ -510,7 +507,7 @@ class Roots:
 
 def load_roots(deriv_override=None):
     try:
-        from core.config import load_config
+        from mmmget._lib.config import load_config
         # The normal search: MMMDATA_CONFIG_DIR, then the clone's config/,
         # then the base.toml a pinned install carries.
         cfg = load_config()
@@ -843,7 +840,7 @@ def _catalog_underlay(entities, roots):
     if not db or not Path(db).exists():
         return []
     try:
-        from core import catalog
+        from mmmget._lib import catalog
         space = entities.get("space")
         if space is None:
             sql = ("SELECT dataset_relpath, path FROM files WHERE sub = ? AND ses = ? "
@@ -1963,7 +1960,7 @@ def catalog_counts(directory, names, roots):
         return {}, None
     prefix = f"{rel}/" if rel else ""
     try:
-        from core import catalog
+        from mmmget._lib import catalog
         sql = ("WITH f AS (SELECT CASE WHEN dataset_relpath IS NULL OR "
                "dataset_relpath IN ('', '.') THEN path ELSE dataset_relpath "
                "|| '/' || path END AS relpath, suffix FROM files) "
@@ -3855,6 +3852,3 @@ def cli():
     os.umask(GROUP_WRITABLE_UMASK)
     return main()
 
-
-if __name__ == "__main__":
-    sys.exit(main())

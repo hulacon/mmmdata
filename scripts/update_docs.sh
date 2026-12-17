@@ -32,7 +32,7 @@ PACKAGES=(
 # Command-line tools: one page each, from the module docstring. List a script
 # only when its docstring is a user guide.
 TOOLS=(
-    "$PROJECT_ROOT/src/python/mmmview.py"
+    "$PROJECT_ROOT/src/python/mmmview/__init__.py"
 )
 
 echo "Generating code documentation..."

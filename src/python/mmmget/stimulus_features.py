@@ -478,7 +478,7 @@ def standard_delay(tr: float) -> int:
 def _film_word_times(root: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Every film token's onset with its chunk, and the declared wordless
     chunks (``stimuli.film_words``), read once per store root."""
-    from stimuli import film_words as fw
+    from ._lib import film_words as fw
 
     return fw.film_word_chunks(Path(root)), fw.film_wordless_chunks(Path(root))
 

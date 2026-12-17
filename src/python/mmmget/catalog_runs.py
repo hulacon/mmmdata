@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from core import catalog
-from neuroimaging.constants import (
+from ._lib import catalog
+from ._lib.constants import (
     DEFAULT_SPACE,
     DERIVATIVES_DIRS,
     FMRIPREP_VARIANTS,
@@ -17,9 +17,9 @@ from neuroimaging.constants import (
     check_single_design,
     default_variant,
 )
-from neuroimaging.fmriprep_names import CATALOG_ENTITIES
-from neuroimaging.io import FmriprepRun
-from neuroimaging.qc_dashboard import (
+from ._lib.fmriprep_names import CATALOG_ENTITIES
+from ._lib.io import FmriprepRun
+from ._lib.qc_decisions import (
     _build_run_key,
     decision_search_dirs,
     is_signed_off,

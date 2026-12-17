@@ -33,11 +33,11 @@ import os
 import sys
 from pathlib import Path
 
-# One loader for Python and shell: core/config.py (stdlib-only, loaded by
-# file so core/__init__'s pandas import is not needed here). It applies the
+# One loader for Python and shell: mmmget/_lib/config.py (stdlib-only, loaded
+# by file so mmmget's package imports, pandas among them, are not needed here). It applies the
 # local.toml overlay, MMMDATA_BIDS_ROOT, and the dataset-relative paths.
 config_dir = Path(sys.argv[1])
-loader = config_dir.parent / 'src' / 'python' / 'core' / 'config.py'
+loader = config_dir.parent / 'src' / 'python' / 'mmmget' / '_lib' / 'config.py'
 spec = importlib.util.spec_from_file_location('_mmmdata_config', loader)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
