@@ -167,13 +167,13 @@ class ProjectPaths:
 
     #: Preprocessing variants -> fMRIPrep derivatives directory names.
     #: ``None`` is the standard preprocessing: the tree
-    #: ``neuroimaging.constants.DEFAULT_VARIANT`` names, resolved per call.
+    #: ``neuroimaging.constants.default_variant`` names, resolved per call.
     FMRIPREP_VARIANTS = {"standard": None, "nordic": "fmriprep_nordic"}
 
     def fmriprep_dir_for(self, variant: str | None = None) -> Path:
         """fMRIPrep derivatives directory for a preprocessing variant.
 
-        'standard' (or None) -> the default tree (DEFAULT_VARIANT);
+        'standard' (or None) -> the default tree (default_variant);
         'nordic' -> fmriprep_nordic/ (NORDIC-denoised inputs).
         """
         key = (variant or "standard").lower()
@@ -184,8 +184,8 @@ class ProjectPaths:
             )
         name = self.FMRIPREP_VARIANTS[key]
         if name is None:
-            from neuroimaging.constants import DEFAULT_VARIANT
-            name = DEFAULT_VARIANT
+            from neuroimaging.constants import default_variant
+            name = default_variant(self.output_dir)
         return self.output_dir / name
 
     @cached_property

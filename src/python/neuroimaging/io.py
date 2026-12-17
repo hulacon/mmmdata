@@ -37,7 +37,6 @@ from .constants import (
     COSINE_PREFIX,
     DEFAULT_BIDS_ROOT,
     DEFAULT_SPACE,
-    DEFAULT_VARIANT,
     DERIVATIVES_DIRS,
     EVENTFILES_DIR,
     FMRIPREP_VARIANTS,
@@ -45,6 +44,7 @@ from .constants import (
     NATIVE_SPACE,
     MixedLocalizerDesignError,
     check_single_design,
+    default_variant,
 )
 
 
@@ -95,8 +95,8 @@ class FmriprepRun:
     run : str | None
         Zero-padded run index (e.g., "01"), or None for single-run tasks.
     variant : str
-        The fMRIPrep derivative tree the run came from (``DEFAULT_VARIANT``,
-        "fmriprep").
+        The fMRIPrep derivative tree the run came from (one of
+        ``FMRIPREP_VARIANTS``).
     space : str
         Volumetric template and resolution (e.g., "MNI152NLin2009cAsym_res-2"),
         or ``NATIVE_SPACE`` ("func") for the run's own grid.
@@ -184,7 +184,7 @@ def find_fmriprep_runs(
     session: Optional[str] = None,
     task: Optional[str] = None,
     run: Optional[str] = None,
-    variant: str = DEFAULT_VARIANT,
+    variant: Optional[str] = None,
     space: str = DEFAULT_SPACE,
     bids_root: Optional[Path] = None,
     allow_mixed_designs: bool = False,
@@ -214,7 +214,7 @@ def fmriprep_runs_on_disk(
     session: Optional[str] = None,
     task: Optional[str] = None,
     run: Optional[str] = None,
-    variant: str = DEFAULT_VARIANT,
+    variant: Optional[str] = None,
     space: str = DEFAULT_SPACE,
     bids_root: Optional[Path] = None,
     allow_mixed_designs: bool = False,
@@ -232,9 +232,9 @@ def fmriprep_runs_on_disk(
     subject, session, task, run : str, optional
         BIDS entity filters. If None, all are matched. Subject/session/run
         should be zero-padded strings (e.g., "03", not "3").
-    variant : str
-        Which fMRIPrep derivative tree (``FMRIPREP_VARIANTS``); the default,
-        ``DEFAULT_VARIANT``, is "fmriprep".
+    variant : str, optional
+        Which fMRIPrep derivative tree (``FMRIPREP_VARIANTS``); by default the
+        dataset's standard one (``constants.default_variant``).
     space : str
         Volumetric template and resolution (e.g., "MNI152NLin2009cAsym_res-2"),
         or ``NATIVE_SPACE`` ("func") for the space-less native-grid files.
@@ -263,12 +263,14 @@ def fmriprep_runs_on_disk(
         See ``allow_mixed_designs``. Only when ``task`` is given; an
         unfiltered sweep is not a design selection.
     """
+    bids_root = _resolve_bids_root(bids_root)
+    if variant is None:
+        variant = default_variant(bids_root / "derivatives")
     if variant not in FMRIPREP_VARIANTS:
         raise ValueError(
             f"variant must be one of {FMRIPREP_VARIANTS}, got {variant!r}"
         )
 
-    bids_root = _resolve_bids_root(bids_root)
     variant_dir = bids_root / DERIVATIVES_DIRS[variant]
     if not variant_dir.exists():
         return []
