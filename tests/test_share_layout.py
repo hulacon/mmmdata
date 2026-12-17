@@ -12,7 +12,7 @@ import pytest
 import mmmget
 import mmmview
 from neuroimaging import constants
-from neuroimaging.constants import DEFAULT_VARIANT, default_variant
+from neuroimaging.constants import DEFAULT_VARIANT, default_mriqc, default_variant
 from neuroimaging.io import fmriprep_runs_on_disk
 from tests.mmmget_fixtures import FMRIPREP, make_env
 
@@ -51,6 +51,15 @@ def test_which_tree_is_the_default(tmp_path, present, expected):
     assert default_variant(tmp_path) == expected
 
 
+@pytest.mark.skipif(constants.DEFAULT_MRIQC != "mriqc_v1", reason="the names are the same")
+def test_which_mriqc_tree_is_the_default(tmp_path):
+    assert default_mriqc(tmp_path) == "mriqc_v1"
+    (tmp_path / "mriqc").mkdir()
+    assert default_mriqc(tmp_path) == "mriqc"
+    (tmp_path / "mriqc_v1").mkdir()
+    assert default_mriqc(tmp_path) == "mriqc_v1"
+
+
 def test_the_switch_still_wins_once_it_is_flipped(tmp_path, monkeypatch):
     (tmp_path / "fmriprep_v1").mkdir()
     monkeypatch.setattr(constants, "DEFAULT_VARIANT", "fmriprep")
@@ -78,8 +87,10 @@ def test_runs_on_disk(share):
 def test_mcp_server_paths(tmp_path):
     paths = pytest.importorskip("mmmdata_mcp.paths")
     (tmp_path / "fmriprep").mkdir()
+    (tmp_path / "mriqc").mkdir()
     p = paths.ProjectPaths({"paths": {"output_dir": str(tmp_path)}})
     assert p.fmriprep_dir == tmp_path / "fmriprep"
+    assert p.mriqc_dir == tmp_path / "mriqc"
 
 
 def test_mmmview_underlays_and_meshes(tmp_path):

@@ -156,9 +156,9 @@ class ProjectPaths:
 
     @cached_property
     def mriqc_dir(self) -> Path:
-        """MRIQC tree to read (``neuroimaging.constants.DEFAULT_MRIQC``)."""
-        from neuroimaging.constants import DEFAULT_MRIQC
-        return self.output_dir / DEFAULT_MRIQC
+        """MRIQC tree to read (``neuroimaging.constants.default_mriqc``)."""
+        from neuroimaging.constants import default_mriqc
+        return self.output_dir / default_mriqc(self.output_dir)
 
     @cached_property
     def fmriprep_dir(self) -> Path:

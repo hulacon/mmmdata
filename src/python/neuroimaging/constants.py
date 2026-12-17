@@ -74,6 +74,19 @@ def recorded_variant(variant: str) -> str:
 DEFAULT_MRIQC: str = "mriqc_v1"
 
 
+def default_mriqc(derivatives: Path | str) -> str:
+    """The MRIQC tree to read by default under this ``derivatives/`` directory.
+
+    ``DEFAULT_MRIQC``, with the same exception for a shared copy as
+    :func:`default_variant`: ``mriqc`` where that exists and ``mriqc_v1`` does not.
+    """
+    root = Path(derivatives)
+    if (DEFAULT_MRIQC == "mriqc_v1" and not (root / "mriqc_v1").is_dir()
+            and (root / "mriqc").is_dir()):
+        return "mriqc"
+    return DEFAULT_MRIQC
+
+
 DEFAULT_SPACE: str = "MNI152NLin2009cAsym_res-2"
 # fMRIPrep's own label (``--output-spaces func``) for the run's native BOLD
 # grid. Those files carry NO ``space-`` entity on disk
