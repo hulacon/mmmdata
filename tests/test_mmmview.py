@@ -1,4 +1,4 @@
-"""mmmview dispatcher (src/python/mmmview.py) on entity-named fake paths.
+"""mmmview dispatcher (src/python/mmmview/) on entity-named fake paths.
 
 The charter's Settles-when (workbench brain-viewer, sub-effort mmmview) is
 checked here without real data: (1) a map under derivatives/prf or
@@ -19,7 +19,7 @@ import pytest
 nib = pytest.importorskip("nibabel")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# src/python/mmmview.py: the conftest's src/python entry is enough.
+# src/python/mmmview/: the conftest's src/python entry is enough.
 import mmmview  # noqa: E402
 from mmmview import (Opts, Roots, Unplaceable, classify, family_of,  # noqa: E402
                      find_sidecar, parse_entities, render, resolve)
