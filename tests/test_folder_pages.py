@@ -356,6 +356,23 @@ def test_building_a_view_leaves_a_shared_copy_untouched(tree, roots, serve, cach
     assert cache.stat().st_mode & 0o077 == 0
 
 
+def test_the_command_opens_a_shipped_view(tree, roots, monkeypatch, capsys, cache):
+    monkeypatch.setattr(mmmview, "load_roots", lambda *_: roots)
+    out = touch(plan_for(stat_map(tree), roots).out, "as shipped")
+    touch(tree / "SHARE_VERSION.json", "{}")
+    before = snapshot(tree)
+    assert mmmview.main([str(stat_map(tree)), "--no-open"]) == 0
+    assert f"current {out}" in capsys.readouterr().out
+    assert snapshot(tree) == before and not cache.exists()
+
+
+def test_a_served_folder_of_maps_offers_its_own_view(tree, serve):
+    port = serve(root=stat_map(tree).parent)
+    _, _, html = ask(port, "/")
+    button = re.search(r'href="([^"]+)" class="view build">View the map', html)[1]
+    assert ask(port, button)[0] == 303
+
+
 def test_an_existing_cache_folder_keeps_its_permissions(cache):
     cache.mkdir()
     cache.chmod(0o755)

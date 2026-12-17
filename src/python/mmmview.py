@@ -2454,8 +2454,11 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
         return ""
 
     def _query_url(self, endpoint, path):
-        rel = urllib.parse.unquote(self.url_for(path)).lstrip("/")
-        return (f"{endpoint}?path={urllib.parse.quote(rel)}" if rel else "")
+        url = self.url_for(path)
+        if not url:
+            return ""               # outside the served tree
+        rel = urllib.parse.unquote(url).lstrip("/") or "."
+        return f"{endpoint}?path={urllib.parse.quote(rel)}"
 
     def build_url_for(self, path):
         return self._query_url(BUILD_PATH, path)
@@ -2487,7 +2490,7 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
                          else "View the map")
             ready = [ready_output(p) for p in plans]
             linked |= {str(r) for r in ready if r}
-            out.append((label, self.build_url_for(path) or "/"))
+            out.append((label, self.build_url_for(path)))
         viz = Path(path) / "viz"
         if viz.is_dir():
             built = sorted(p for p in viz.glob("*.html")
@@ -3796,8 +3799,10 @@ def _render_and_open(plans, opts, no_open, index_features=False):
     index = None
     indexed = ("volume", "surface", "results") + (
         ("features",) if index_features else ())
-    bundle_outs = [p.out for p in plans if p.renderer in indexed]
-    for d in sorted({o.parent for o in bundle_outs}):
+    bundle_outs = [o for p, o in zip(plans, outs) if p.renderer in indexed]
+    # a shipped view is opened where it is, and its folder is not written to
+    for d in sorted({o.parent for p, o in zip(plans, outs)
+                     if p.renderer in indexed and o == p.out}):
         got = write_index(d)
         if got:
             index = got
