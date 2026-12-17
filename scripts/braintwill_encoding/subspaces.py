@@ -45,7 +45,7 @@ is the shrinkage). No verdict is written.
 
 Usage:
     python subspaces.py read --blocks L.<tag> --subs 03,04,05 --out <dir> [--draws N]
-                             [--lead-trim-s S --trim-final-frame]   (as harness.py subspaces ran)
+                             [--lead-trim-s S --trim-final-frame --drop-undefined]   (as harness.py subspaces ran)
 """
 
 from __future__ import annotations
@@ -102,6 +102,14 @@ def plan(objects: dict[str, dict], n_draws: int | None = None) -> dict:
         idx = idx[:n_draws]
     return {"draw_idx": idx, "draws": draws, "members": members, "member_draws": member_draws,
             "shared_all": "S:all" in objects}
+
+
+def union_gate(gate: dict[str, bool | None], members: list[str]) -> bool:
+    """``--union-gate members``: U passes when every member subspace in it does.
+
+    U is the span of the U:<m>. Its own split-half margin over random spans shrinks with its size,
+    because random spans of nearly the whole space already overlap."""
+    return bool(members) and all(gate.get(f"U:{m}") is True for m in members)
 
 
 def combinations(p: dict, gate: dict[str, bool | None]) -> tuple[dict[str, dict[str, float]], dict[str, str]]:
@@ -190,14 +198,17 @@ def pool(cells: pd.DataFrame, ci: float) -> pd.DataFrame:
 
 
 def subject_read(paths, cache, block: str, sub: str, labels: np.ndarray, n_draws: int | None = None,
-                 lead_trim_s: float = 0.0, trim_final: bool = False) -> dict:
+                 lead_trim_s: float = 0.0, trim_final: bool = False, drop_undefined: bool = False,
+                 union: str = "margin") -> dict:
     """One block and subject: every needed unit's group sums, the ROIs, the cells and the draws."""
     from braintwill.encoding import draw_counts
 
-    st = h.subspace_setup(paths, block, sub, lead_trim_s, trim_final)
+    st = h.subspace_setup(paths, block, sub, lead_trim_s, trim_final, drop_undefined)
     objs = st["meta"]["subspaces"]["objects"]
     p = plan(objs, n_draws)
     gate = {n: o.get("gate_passed") for n, o in objs.items()}
+    if union == "members":
+        gate["U"] = union_gate(gate, p["members"])
     combos, skipped = combinations(p, gate)
     need = sorted({s for w in combos.values() for s in w})
     groups, valid, units = {}, None, {}
@@ -245,7 +256,8 @@ def cmd_read(args) -> None:
     cell_rows, draw_rows, entry = [], [], {}
     for b in blocks:
         for sub in subs:
-            g = subject_read(paths, cache, b, sub, labels, args.draws, args.lead_trim_s, args.trim_final_frame)
+            g = subject_read(paths, cache, b, sub, labels, args.draws, args.lead_trim_s, args.trim_final_frame,
+                             args.drop_undefined, args.union_gate)
             cell_rows += [{"block": b, "sub": sub, **r} for r in g["cells"]]
             draw_rows += [{"block": b, "sub": sub, **r} for r in g["draws"]]
             entry.setdefault(b, {})[f"sub-{sub}"] = {k: g[k] for k in ("skipped", "units", "n_draws", "members",
@@ -262,6 +274,7 @@ def cmd_read(args) -> None:
     pooled.to_csv(f"{stem}_pooled.csv", index=False)
     side = {"read": READ, "draws_read": args.draws, "edge_trims": {"lead_trim_s": args.lead_trim_s,
                                                                    "trim_final_frame": args.trim_final_frame},
+            "drop_undefined": args.drop_undefined, "union_gate": args.union_gate,
             "pooled_roi_excluded": rs.ALL_ROI, "blocks": entry, "subjects": subs,
             "provenance": h.provenance("numpy", {}),
             "created": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
@@ -278,6 +291,9 @@ def main() -> None:
     r.add_argument("--out", required=True, help="output directory")
     r.add_argument("--draws", type=int, help="read the first N draws of each kind (default: all)")
     h.add_edge_trim_args(r)
+    h.add_drop_undefined_arg(r)
+    r.add_argument("--union-gate", choices=("margin", "members"), default="margin",
+                   help="how U passes: its own split-half margin (psytwill's), or every U:<m> in it passing")
     args = ap.parse_args()
     {"read": cmd_read}[args.verb](args)
 

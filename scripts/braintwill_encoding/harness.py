@@ -2934,6 +2934,58 @@ def scored_subspaces(objs: dict[str, dict], draws: int | None) -> dict[str, dict
     return keep
 
 
+def mask_incomplete(base: pd.DataFrame) -> pd.DataFrame:
+    """``base`` with a row undefined for every object where it is undefined for any.
+
+    Objects read different members, so a row one member cannot describe (an image statistic that
+    is 0/0 on a black frame) places some objects and not others. Compared objects must average the
+    same frames.
+    """
+    cols = [c for c in base.columns if "__" in c]
+    bad = base[cols].isna().any(axis=1).to_numpy()
+    if not bad.any():
+        return base
+    out = base.copy()
+    out.loc[bad, cols] = np.nan
+    return out
+
+
+def defined_volumes(f: FrameFeatures, starts: np.ndarray, tr: float, delays=fs_enc.DELAYS_TR) -> np.ndarray:
+    """Which volumes have a fully defined frame in every FIR span (``binned`` refuses the others)."""
+    ok = np.r_[0, np.cumsum(np.isfinite(f.x).all(axis=1))]
+    keep = np.ones(len(starts), bool)
+    for d in delays:
+        a = np.asarray(starts, float) - d * tr
+        lo, hi = (np.searchsorted(f.times, a + w - 1e-6, side="left") for w in (0.0, tr))
+        keep &= ok[hi] > ok[lo]
+    return keep
+
+
+def keep_volumes(rows: pd.DataFrame, keep: dict[str, np.ndarray]) -> pd.DataFrame:
+    """``rows`` cut to the volumes ``keep`` marks, one row per run of consecutive kept volumes.
+    A film left with no volume is an error."""
+    out = []
+    for r in rows.to_dict("records"):
+        k = np.asarray(keep[r["stimulus_id"]], bool)
+        if k.size != int(r["n"]):
+            raise ValueError(f"{r['stimulus_id']}: {k.size} flags for {r['n']} volumes")
+        if not k.any():
+            raise RuntimeError(f"{r['stimulus_id']}: no volume is left after dropping undefined ones")
+        edge = np.flatnonzero(np.diff(np.r_[0, k.astype(int), 0]))
+        out += [{**r, "start": int(r["start"]) + int(a), "n": int(b - a)} for a, b in zip(edge[::2], edge[1::2])]
+    return pd.DataFrame(out, columns=rows.columns)
+
+
+def mark_dropped_volumes(register: dict, rows: pd.DataFrame, keep: dict[str, np.ndarray]) -> dict:
+    """``register`` recording which volumes were dropped, so a score is keyed on the volumes it used."""
+    h = hashlib.sha256()
+    for r in rows.itertuples(index=False):
+        h.update(f"{r.stimulus_id}:{int(r.start)}:".encode() + np.packbits(keep[r.stimulus_id]).tobytes())
+    return {**register, "undefined_volumes_dropped": {
+        "rule": "a volume with an FIR span holding no frame every object is defined on",
+        "n": int(sum((~k).sum() for k in keep.values())), "sha256": h.hexdigest()}}
+
+
 def subspace_label(paths: "Paths", block: str, obj: str, info: dict, proj: Path, mask_path: Path) -> dict:
     return {"space": subspace_space(block, obj), "block": block, "object": obj, "kind": info["kind"],
             "dim": info["dim"], "gate_passed": info.get("gate_passed"), "draw_of": info.get("draw_of"),
@@ -2945,10 +2997,14 @@ def subspace_label(paths: "Paths", block: str, obj: str, info: dict, proj: Path,
 
 
 def subspace_setup(paths: "Paths", block: str, sub: str, lead_trim_s: float = 0.0,
-                   trim_final: bool = False) -> dict:
+                   trim_final: bool = False, drop_undefined: bool = False) -> dict:
     """What every subspace object of ``block`` shares for ``sub``: the pool's rows after the films
     edge trims, the reliability mask, the masked register, the projection and its objects, and the
-    film grid. A causal projection is undefined at each film's start, so it needs the lead trim."""
+    film grid. A causal projection is undefined at each film's start, so it needs the lead trim.
+
+    ``drop_undefined``: a frame undefined for any object is undefined for all (``mask_incomplete``),
+    and volumes that read only such frames are dropped (``fit_rows``). ``rows`` keeps whole windows,
+    which the features are centred over."""
     try:
         block_stream(block)
     except ValueError as exc:
@@ -2961,10 +3017,19 @@ def subspace_setup(paths: "Paths", block: str, sub: str, lead_trim_s: float = 0.
     register = masked_register(mark_edge_trims(film_register(windows, paths.cleaned, list(rows["stimulus_id"])),
                                                lead_trim_s, trim_final), mask)
     chunked = block_stream(block) in CHUNK_BLOCKS
-    return {"rows": rows, "mask": mask, "mask_path": mask_path, "register": register, "base": base,
+    st = {"rows": rows, "fit_rows": rows, "mask": mask, "mask_path": mask_path, "register": register, "base": base,
             "meta": meta, "proj": proj, "grid": film_grid(paths.stimfeat, rows),
             "tokens": film_word_chunks(paths.stimfeat) if chunked else None,
             "wordless": film_wordless_chunks(paths.stimfeat) if chunked else None}
+    if drop_undefined:
+        st["base"] = mask_incomplete(base)
+        probe = next(n for n, o in meta["subspaces"]["objects"].items() if o["dim"])  # every object shares the mask
+        feats = subspace_features(st["base"], block, probe, 1, rows, st["grid"], st["tokens"], st["wordless"])
+        keep = {r.stimulus_id: defined_volumes(feats[r.stimulus_id], placed_volume_starts(r, float(r.repetition_time)),
+                                               float(r.repetition_time)) for r in rows.itertuples(index=False)}
+        st["fit_rows"] = keep_volumes(rows, keep)
+        st["register"] = mark_dropped_volumes(register, rows, keep)
+    return st
 
 
 def subspace_key(st: dict, block: str, obj: str, info: dict, sub: str) -> tuple[dict[str, FrameFeatures], dict]:
@@ -2979,7 +3044,7 @@ def cmd_subspaces(args) -> None:
     cache = ScoreCache(paths.out)
     spec = subspace_spec()
     t0 = time.time()
-    st = subspace_setup(paths, args.block, args.sub, args.lead_trim_s, args.trim_final_frame)
+    st = subspace_setup(paths, args.block, args.sub, args.lead_trim_s, args.trim_final_frame, args.drop_undefined)
     every = st["meta"]["subspaces"]["objects"]
     named = [spans_parent(every, x) if x in every else x for x in (args.objects or "").split(",") if x]
     objs = subspace_objects(st["meta"], named or None)
@@ -2996,16 +3061,17 @@ def cmd_subspaces(args) -> None:
     if not todo:
         print(f"every {args.block} subspace object asked for is cached for sub-{args.sub}")
         return
-    y, groups = film_responses(st["rows"], paths.cleaned)
+    y, groups = film_responses(st["fit_rows"], paths.cleaned)
     y = np.array(y, dtype=np.float32, copy=True)
     y[:, ~st["mask"]] = np.nan  # fitted columns: the mask's (as fit_stack)
     t_load = time.time() - t0
     print(f"sub-{args.sub}: {len(todo)} of {len(objs)} subspace objects of {args.block} to fit, "
-          f"{int(st['mask'].sum())} of {st['mask'].size} columns", flush=True)
+          f"{int(st['mask'].sum())} of {st['mask'].size} columns, "
+          f"{int(st['fit_rows']['n'].sum())} of {int(st['rows']['n'].sum())} volumes", flush=True)
     _ensure_root(paths.out)
     for space, (obj, info, feats, key) in todo.items():
         t1 = time.time()
-        x, bands = film_fir(st["rows"], feats)
+        x, bands = film_fir(st["fit_rows"], feats)
         result = score(x, y, groups, {space: bands[space]}, spec, backend=args.backend)
         seconds = {"load": round(t_load, 1), "score": round(time.time() - t1, 1)}
         dest = cache.put(key, result, provenance(args.backend, seconds),
@@ -3102,6 +3168,12 @@ def add_edge_trim_args(p: argparse.ArgumentParser) -> None:
                         "(partial) frame (trim_final_frame); recorded in the register key")
 
 
+def add_drop_undefined_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--drop-undefined", action="store_true",
+                   help="leave a film frame undefined for every object when any is undefined on it (a black "
+                        "frame), and drop the volumes that read only such frames; recorded in the register key")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="verb", required=True)
@@ -3140,6 +3212,7 @@ def main() -> None:
     u.add_argument("--objects", help="comma-separated objects (default: every object with a dimension)")
     u.add_argument("--draws", type=int, help="without --objects: the first N draws of each kind only (default: all)")
     add_edge_trim_args(u)
+    add_drop_undefined_arg(u)
     u.add_argument("--backend", default="numpy", help="the primal route runs on numpy only")
     e = sub.add_parser("equivalence")
     e.add_argument("--space", choices=list(fs_enc.FEATURE_SPACES), required=True)
