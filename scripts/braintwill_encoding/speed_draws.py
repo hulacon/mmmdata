@@ -15,8 +15,12 @@ film, because the encoder centres features and responses in each film.
 b = 0 is an ordinary random span; b is solved per draw so that the speed equals S's. The coordinates
 are orthonormal combinations of U's, so they stay orthonormal on the block's fit rows.
 
-Reads features only, never responses. Frame-keyed blocks only: a chunk-keyed block's table (L) has no
-time axis until the harness places its words.
+A chunk-keyed block (L) has no time axis until its words are placed, so its speed is measured on the
+series the encoder reads: each word bin takes its chunk's coordinates, centred over the film's word
+bins, 0 between words (``harness.words_on_grid``, ``text_modulators``). Placing is linear, so the draws
+stay combinations of U's chunk coordinates and the harness places them like any other object.
+
+Reads features only, never responses.
 
 Usage:
     python speed_draws.py --block V.<tag> --draws 5 --lead-trim-s 5.0 --trim-final-frame
@@ -85,6 +89,34 @@ def speed_moments(x: np.ndarray, film: np.ndarray, time: np.ndarray, dt: float, 
     return C / n, H / n
 
 
+def placed_words(x: np.ndarray, base: pd.DataFrame, tokens: pd.DataFrame, wordless: pd.DataFrame,
+                 grid: dict[str, int], lead_s: float = 0.0, trim_final: bool = False
+                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A chunk-keyed block's coordinates as the encoder sees them: (values, film, time) on each
+    film's whole grid, placed at its words as ``film_block_words`` does. Centred over the word bins
+    the trims keep. No subject's window is used, so one set of draws serves every subject."""
+    import harness as h
+
+    wl = set(zip(wordless["stimulus_id"], wordless["chunk_idx"].astype(int)))
+    spoken = np.array([k not in wl for k in zip(base["stimulus_id"], base["chunk_idx"].astype(int))], bool)
+    xs, films, times = [], [], []
+    for sid in pd.unique(base["stimulus_id"]):
+        m = (base["stimulus_id"] == sid).to_numpy() & spoken
+        if not m.any():
+            continue
+        n = grid[sid]
+        t = np.arange(n) * h.fs_enc.FRAME_S
+        rows = pd.DataFrame(x[m], index=base.loc[m, "chunk_idx"].astype(int))
+        w, on = h.words_on_grid(rows, tokens[tokens["stimulus_id"] == sid], n, sid)
+        on &= t >= lead_s
+        if trim_final:
+            on[-1] = False
+        xs.append(h.text_modulators(w, on))
+        films.append(np.repeat(sid, n))
+        times.append(t)
+    return np.concatenate(xs), np.concatenate(films), np.concatenate(times)
+
+
 def span_speed(C: np.ndarray, H: np.ndarray, w: np.ndarray | None = None) -> float:
     if w is None:
         return float(np.trace(H) / np.trace(C))
@@ -125,20 +157,25 @@ def matched_span(C: np.ndarray, H: np.ndarray, d: int, target: float, seed) -> t
     return w, float(b)
 
 
-def build(base: pd.DataFrame, objs: dict[str, dict], draws: int, lead_s: float, trim_final: bool
-          ) -> tuple[pd.DataFrame, dict[str, dict], dict]:
-    """The draws' table (the projection's keys and rows), their object entries, and the match's numbers."""
+def build(base: pd.DataFrame, objs: dict[str, dict], draws: int, lead_s: float, trim_final: bool,
+          words: dict | None = None) -> tuple[pd.DataFrame, dict[str, dict], dict]:
+    """The draws' table (the projection's keys and rows), their object entries, and the match's numbers.
+    ``words``: a chunk-keyed block's ``tokens``, ``wordless`` and ``grid`` (``placed_words``)."""
     import harness as h
 
-    if "time" not in base.columns:
-        raise SystemExit("speed-matched draws need a frame-keyed projection (this one is keyed by chunk)")
+    keys = h.projection_keys(base)
+    if ("chunk_idx" in keys) != (words is not None):
+        raise SystemExit("a chunk-keyed projection needs its films' words, and only that one does")
     d, d_u = objs["S"]["dim"], objs["U"]["dim"]
     s = base[h.subspace_columns(base, "S", d)].to_numpy(np.float64)
     u = base[h.subspace_columns(base, "U", d_u)].to_numpy(np.float64)
     bad = ~(np.isfinite(s).all(axis=1) & np.isfinite(u).all(axis=1))
-    film, time = base["stimulus_id"].to_numpy(), base["time"].to_numpy(np.float64)
     both = np.hstack([s, u])
     both[bad] = np.nan
+    if words is None:
+        film, time = base["stimulus_id"].to_numpy(), base["time"].to_numpy(np.float64)
+    else:
+        both, film, time = placed_words(both, base, words["tokens"], words["wordless"], words["grid"], lead_s, trim_final)
     C, H = speed_moments(both, film, time, h.fs_enc.FRAME_S, lead_s, trim_final)
     target = span_speed(C[:d, :d], H[:d, :d])
     Cu, Hu = C[d:, d:], H[d:, d:]
@@ -150,7 +187,7 @@ def build(base: pd.DataFrame, objs: dict[str, dict], draws: int, lead_s: float, 
         cols.update({f"{name}__{j:03d}": x[:, j] for j in range(d)})
         out[name] = {"kind": "unique-union", "dim": d, "columns": f"{name}__000..{name}__{d - 1:03d}",
                      "gate_passed": None, "draw_of": "U", "speed": span_speed(Cu, Hu, w), "tilt": b}
-    table = pd.concat([base[["stimulus_id", "time"]].reset_index(drop=True), pd.DataFrame(cols)], axis=1)
+    table = pd.concat([base[keys].reset_index(drop=True), pd.DataFrame(cols)], axis=1)
     return table, out, {"speed_S": target, "speed_U": span_speed(Cu, Hu)}
 
 
@@ -165,7 +202,12 @@ def main() -> None:
     paths = h.Paths()
     proj = h.subspace_projection(paths.out, args.block, h.RESCUE_CORPUS["films"])
     base, meta = h.read_subspace_projection(proj)
-    table, objs, speeds = build(base, meta["subspaces"]["objects"], args.draws, args.lead_trim_s, args.trim_final_frame)
+    words = None
+    if h.block_stream(args.block) in h.CHUNK_BLOCKS:
+        words = {"tokens": h.film_word_chunks(paths.stimfeat), "wordless": h.film_wordless_chunks(paths.stimfeat),
+                 "grid": h.film_grid(paths.stimfeat, base[["stimulus_id"]].drop_duplicates())}
+    table, objs, speeds = build(base, meta["subspaces"]["objects"], args.draws, args.lead_trim_s,
+                                args.trim_final_frame, words)
     out = h.speed_draws_path(proj)
     table.to_parquet(out, index=False)
     side = {"block": args.block, "projection": str(proj), "projection_stamp": h.projection_stamp(proj),
