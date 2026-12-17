@@ -126,8 +126,8 @@ class TestFromCatalog:
         with pytest.raises(ValueError, match="2 confounds TSV files"):
             mmmget.runs(subject="01", task="rest")
 
-    def test_missing_catalog_names_the_fix(self, tmp_path, monkeypatch):
-        with pytest.raises(FileNotFoundError, match="duckbrain.catalog rebuild"):
+    def test_a_folder_that_is_no_dataset_says_so(self, tmp_path, monkeypatch):
+        with pytest.raises(FileNotFoundError, match="No dataset at.*MMMDATA_BIDS_ROOT"):
             mmmget.runs(bids_root=tmp_path)
 
     def test_unknown_variant(self, bids):

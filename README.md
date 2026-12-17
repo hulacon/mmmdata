@@ -23,7 +23,11 @@ Python 3.11 or newer. Two ways, depending on what you need:
 Both put the `mmmview` command on the environment's PATH. On Talapas the
 shared clone's `bin/mmmview` runs the same command with no install.
 
-Either way, `MMMDATA_BIDS_ROOT` points the code at a copy of the dataset.
+Either way, `MMMDATA_BIDS_ROOT` points the code at a copy of the dataset. The
+first `mmmget` call lists the copy's files (seconds on a fast disk) and keeps
+the list in `~/.cache/mmmdata` (`MMMDATA_CACHE_DIR` moves
+it). It is redone by itself when the copy's files change, and nothing is
+written into the copy.
 
 ## MCP server for agents
 

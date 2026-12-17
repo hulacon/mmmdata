@@ -2,8 +2,9 @@
 
 The catalog is the dataset's BIDS index (Contract A): the nightly bids2table
 sweep parses every BIDS name, in the raw dataset and in every derivative
-dataset, into one row of entities. ``files()`` asks it what pybids'
-``layout.get()`` would ask a layout, without re-indexing the tree:
+dataset, into one row of entities. A copy of the dataset gets a catalog of its
+own, built on first use and kept in the user's cache (``core.copy_catalog``).
+``files()`` asks it what pybids' ``layout.get()`` would ask a layout:
 
     mmmget.files(dataset="fmriprep", subject="##", task="<label>", suffix="bold")
     mmmget.files(run, dataset="functional_space/cleaned_timeseries",
@@ -368,16 +369,15 @@ def files(source: Any = None, /, dataset: str | Sequence[str] | None = None, *,
 
     Raises
     ------
-    FileNotFoundError, core.catalog.CatalogRootMismatch
-        No catalog, or one built for another root (the message says how to
-        rebuild it).
+    FileNotFoundError
+        There is no dataset at the root.
     LookupError
         An unknown dataset, or a label or entity the searched datasets never
         use.
     """
     root = _config.bids_root(bids_root)
-    db = catalog.catalog_path(root)
-    swept = (catalog.check_root(db, root) or {}).get("started_at")
+    db, sweep = catalog.for_root(root)
+    swept = (sweep or {}).get("started_at")
     datasets = resolve_datasets(db, dataset)
     sources = (source if isinstance(source, (list, tuple)) else [source]) if source is not None else [None]
 

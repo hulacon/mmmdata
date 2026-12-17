@@ -4,7 +4,8 @@ The catalog (built by the duckbrain engine, ``duckbrain.catalog`` —
 migrated there 2026-08-17 per contracts §3.2) is the answer to "what data exists, how was it processed, and
 what did QC decide" — the successor to the frozen manifest.db. It lives
 inside the BIDS tree at ``<bids_root>/inventory/catalog.duckdb`` and is
-readable by any consumer (contracts §3.1).
+readable by any consumer (contracts §3.1). A copy of the dataset has none;
+``for_root`` gives it one, in the user's cache.
 
 Tables: files (bids2table), datasets (provenance + kind), sessions,
 expected_units, expectation_exceptions, qc_decisions, files_supplemental,
@@ -122,6 +123,25 @@ def check_root(db_path: Path | str, bids_root: Path | str) -> dict | None:
             "for this one: python -m duckbrain.catalog rebuild --root "
             f"{bids_root}")
     return report
+
+
+def for_root(bids_root: Path | str) -> tuple[Path, dict | None]:
+    """The catalog that describes *bids_root*, and its sweep report.
+
+    The dataset's own (``inventory/catalog.duckdb``) when it was built for this
+    root. Otherwise, as in a copy of the dataset, one kept in the user's cache,
+    which is built on first use (``core.copy_catalog``).
+    """
+    db = catalog_path(bids_root)
+    if db.exists():
+        try:
+            return db, check_root(db, bids_root)
+        except CatalogRootMismatch:     # a copy that brought the lab's along
+            pass
+    from . import copy_catalog
+
+    db = copy_catalog.current(bids_root)
+    return db, sweep_report(db)
 
 
 def connect_readonly(db_path: Path | str) -> duckdb.DuckDBPyConnection:

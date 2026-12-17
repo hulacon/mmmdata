@@ -219,8 +219,8 @@ def betas(
     if not runs:
         raise ValueError("betas() needs at least one run")
     root = _config.bids_root(bids_root)
-    db = catalog.catalog_path(root)
-    swept = (catalog.check_root(db, root) or {}).get("started_at")
+    db, sweep = catalog.for_root(root)
+    swept = (sweep or {}).get("started_at")
     tree = BETAS_DIRS[variant]
     if not _files.query(db, [tree], *_files._normalise(db, {"suffix": "betas", "desc": DESC})):
         raise _no_fit(variant, tree, db)

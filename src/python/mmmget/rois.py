@@ -104,8 +104,7 @@ def _hipp(subject, name, region, space, cfg) -> ROI:
     sub = catalog.bare_label(subject, "sub-")
     cat_space, cat_res = split_space(space)
     root = _config.bids_root()
-    db = catalog.catalog_path(root)
-    catalog.check_root(db, root)
+    db, _ = catalog.for_root(root)
     ABSENT = _files.ABSENT
     plain, extra = _files._normalise(db, dict(
         sub=sub, desc=src["desc"], suffix="dseg", hemi=hemi_label[0], ext=".nii.gz",

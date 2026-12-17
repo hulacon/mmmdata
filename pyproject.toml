@@ -29,6 +29,7 @@ dependencies = [
     "scipy",
     "pybids",
     "duckdb",
+    "bids2table>=2.4",    # core.copy_catalog: indexes a copy of the dataset
     "pyarrow",
     "nibabel",
     "nilearn",

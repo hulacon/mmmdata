@@ -17,8 +17,9 @@ Two tools for working with a copy of the dataset:
   a file, it opens the interactive view of that file.
 
 In a copy of the dataset, run `mmmview` from anywhere with the path of the
-copy, for example `mmmview mmmdata-share`. It reads only that copy and never
-writes to it.
+copy, for example `mmmview mmmdata-share`. For `mmmget`, set
+`MMMDATA_BIDS_ROOT` to that path. Its first call lists the copy's files, and
+later calls reuse the list. Both read only that copy and never write to it.
 
 Both are in the [mmmdata](https://github.com/hulacon/mmmdata) repository; its
 README says how to install them. The code that converted and processed the
