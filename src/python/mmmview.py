@@ -135,7 +135,7 @@ import numpy as np
 # A top-level module beside the packages it uses: installed, they are on the
 # path; run as a file (bin/mmmview), Python puts this directory first.
 from neuroimaging import viewer
-from neuroimaging.constants import DEFAULT_VARIANT
+from neuroimaging.constants import default_variant
 from neuroimaging.fmriprep_names import SUFFIXES
 from resultsview import page as resultspage
 
@@ -732,7 +732,7 @@ def find_underlay(entities, roots):
     if not sub:
         raise Unplaceable("no sub- entity in the filename, so no underlay "
                           "can be chosen; pass --underlay NII")
-    fp = roots.deriv / DEFAULT_VARIANT
+    fp = roots.deriv / default_variant(roots.deriv)
     anat = fp / f"sub-{sub}" / "anat"
     space = entities.get("space")
     # fMRIPrep writes native-anatomical outputs (dseg, probseg, masks)
@@ -816,7 +816,7 @@ def _catalog_underlay(entities, roots):
         _, rows = catalog.run_select(db, sql, params)
     except Exception:
         return []
-    fp = (roots.deriv / DEFAULT_VARIANT).resolve()
+    fp = (roots.deriv / default_variant(roots.deriv)).resolve()
     out = []
     for r in rows:
         # root-relative, not the absolute `root` column: that names the tree
@@ -834,7 +834,8 @@ def find_mesh(entities, roots, surf):
     if not sub:
         raise Unplaceable("no sub- entity, so no FreeSurfer mesh can be "
                           "chosen; pass --mesh SURF")
-    d = roots.deriv / DEFAULT_VARIANT / "sourcedata" / "freesurfer" / f"sub-{sub}" / "surf"
+    d = (roots.deriv / default_variant(roots.deriv) / "sourcedata" / "freesurfer"
+         / f"sub-{sub}" / "surf")
     mesh, curv = d / f"{HEMIS[hemi]}.{surf}", d / f"{HEMIS[hemi]}.curv"
     if not mesh.exists():
         raise Unplaceable(f"no FreeSurfer mesh at {mesh}; pass --mesh SURF")

@@ -30,6 +30,22 @@ FMRIPREP_VARIANTS: tuple[str, ...] = ("fmriprep", "fmriprep_v1", "fmriprep_nordi
 DEFAULT_VARIANT: str = "fmriprep_v1"
 
 
+def default_variant(derivatives: Path | str) -> str:
+    """The fMRIPrep tree to read by default under this ``derivatives/`` directory.
+
+    ``DEFAULT_VARIANT``, except where the dataset has no ``fmriprep_v1`` but
+    does have ``fmriprep``: a shared copy carries one fMRIPrep tree, under the
+    plain name. The lab's dataset keeps ``fmriprep_v1``, so a partly rebuilt
+    ``fmriprep`` beside it is never picked up. A dataset with neither gets
+    ``DEFAULT_VARIANT`` too, so the error names the tree that was expected.
+    """
+    root = Path(derivatives)
+    if (DEFAULT_VARIANT == "fmriprep_v1" and not (root / "fmriprep_v1").is_dir()
+            and (root / "fmriprep").is_dir()):
+        return "fmriprep"
+    return DEFAULT_VARIANT
+
+
 def recorded_variant(variant: str) -> str:
     """The tree a variant written into an older fit's metadata names today.
 
@@ -56,6 +72,19 @@ def recorded_variant(variant: str) -> str:
 #: ``derivatives/mriqc`` whatever this says. While it is ``mriqc_v1``,
 #: ``derivatives/mriqc`` may be PARTIAL.
 DEFAULT_MRIQC: str = "mriqc_v1"
+
+
+def default_mriqc(derivatives: Path | str) -> str:
+    """The MRIQC tree to read by default under this ``derivatives/`` directory.
+
+    ``DEFAULT_MRIQC``, with the same exception for a shared copy as
+    :func:`default_variant`: ``mriqc`` where that exists and ``mriqc_v1`` does not.
+    """
+    root = Path(derivatives)
+    if (DEFAULT_MRIQC == "mriqc_v1" and not (root / "mriqc_v1").is_dir()
+            and (root / "mriqc").is_dir()):
+        return "mriqc"
+    return DEFAULT_MRIQC
 
 
 DEFAULT_SPACE: str = "MNI152NLin2009cAsym_res-2"

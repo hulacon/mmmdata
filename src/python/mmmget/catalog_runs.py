@@ -10,12 +10,12 @@ from typing import Any, Optional
 from core import catalog
 from neuroimaging.constants import (
     DEFAULT_SPACE,
-    DEFAULT_VARIANT,
     DERIVATIVES_DIRS,
     FMRIPREP_VARIANTS,
     NATIVE_SPACE,
     MixedLocalizerDesignError,
     check_single_design,
+    default_variant,
 )
 from neuroimaging.fmriprep_names import CATALOG_ENTITIES
 from neuroimaging.io import FmriprepRun
@@ -126,7 +126,7 @@ def runs(
     run: int | str | None = None,
     space: str = DEFAULT_SPACE,
     include_excluded: bool = False,
-    variant: str = DEFAULT_VARIANT,
+    variant: Optional[str] = None,
     bids_root: Path | str | None = None,
     allow_mixed_designs: bool = False,
 ) -> list[Run]:
@@ -156,8 +156,11 @@ def runs(
         run's native grid.
     include_excluded : bool
         Return excluded runs too (flagged), instead of dropping them.
-    variant : str
-        Which fMRIPrep derivative tree.
+    variant : str, optional
+        Which fMRIPrep derivative tree. By default the dataset's standard one
+        (``neuroimaging.constants.default_variant``): ``fmriprep_v1`` on the
+        lab's dataset, ``fmriprep`` on a shared copy, which carries only that.
+        The tree read is in ``Run.variant`` and the provenance record.
     bids_root : path, optional
         Overrides ``paths.bids_project_dir`` from config.
     allow_mixed_designs : bool
@@ -186,9 +189,11 @@ def runs(
         See ``allow_mixed_designs``. Only when ``task`` is given; an
         unfiltered sweep is not a design selection.
     """
+    root = _config.bids_root(bids_root)
+    if variant is None:
+        variant = default_variant(root / "derivatives")
     if variant not in FMRIPREP_VARIANTS:
         raise ValueError(f"variant {variant!r} is not one of {FMRIPREP_VARIANTS}")
-    root = _config.bids_root(bids_root)
     db = catalog.catalog_path(root)
     swept = (catalog.check_root(db, root) or {}).get("started_at")
     deriv = DERIVATIVES_DIRS[variant]
