@@ -767,6 +767,7 @@ PHYSIO_TASK_MAP = [
     (re.compile(r"Resting_baseline$"), "INITresting", False),
     (re.compile(r"Resting$"), "FINresting", False),
     (re.compile(r"fixation_calibration$"), "fixation", False),
+    (re.compile(r"cued_recall_fixation$"), "fixation", False),
     (re.compile(r"localizer_prf_run(\d+)$"), "prf", True),
     (re.compile(r"localizer_floc_run(\d+)$"), "floc", True),
     (re.compile(r"localizer_tone(?:_run(\d+))?$"), "tone", True),
