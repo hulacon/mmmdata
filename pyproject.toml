@@ -12,14 +12,14 @@
 # (core, neuroimaging, ...) through src/python on the path: bin/ and scripts/
 # put it there, and so does tests/conftest.py. They are not in the wheel.
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mmmdata"
 description = "Get and view the Multi-Modal Memory Dataset (MMMData): mmmget and mmmview"
-readme = "README.md"
-license = { file = "LICENSE" }
+readme = "PYPI.md"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dynamic = ["version"]
 # What mmmget, mmmview and resultsview import, and nothing more

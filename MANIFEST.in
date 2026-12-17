@@ -1,0 +1,3 @@
+# The sdist builds the wheel: the three shipped packages and config/base.toml.
+# The tests stay in the repo.
+prune tests

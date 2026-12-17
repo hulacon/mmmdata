@@ -1,0 +1,89 @@
+# Publish the `mmmdata` package (mmmget, mmmview, resultsview) to PyPI.
+#
+# Trusted Publishing: PyPI trusts this workflow by name, so no token is stored
+# anywhere. Each index has a publisher registered once by the project's owner
+# (pypi.org and test.pypi.org: Publishing -> add a pending publisher; owner
+# hulacon, repository mmmdata, workflow publish.yml, environment as below).
+#
+#   Run this workflow by hand    -> TestPyPI, to try the release first
+#   Push a tag v<version>        -> PyPI
+#
+# The version is mmmget._version.__version__; a tag that names another
+# version stops the run before anything is uploaded. An index refuses a
+# version it already has, so a second try needs a new version.
+
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build the wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          twine check --strict dist/*
+
+      - name: The tag names the package's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(python -c "import ast,pathlib; t=ast.parse(pathlib.Path('src/python/mmmget/_version.py').read_text()); print(next(n.value.value for n in t.body if isinstance(n, ast.Assign) and n.targets[0].id == '__version__'))")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, package $version"; exit 1; }
+
+      - name: The sdist builds the same three packages
+        run: |
+          python -m venv "$RUNNER_TEMP/fromsdist"
+          "$RUNNER_TEMP/fromsdist/bin/pip" install --quiet dist/*.tar.gz
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/fromsdist/bin/python" -c "import importlib.metadata as md; top = set(md.distribution('mmmdata').read_text('top_level.txt').split()); assert top == {'mmmget', 'mmmview', 'resultsview'}, top; import mmmget, mmmview, resultsview; from mmmget._lib.config import load_config; load_config()"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
