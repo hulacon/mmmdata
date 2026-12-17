@@ -136,7 +136,8 @@ def runs(
     ``neuroimaging.io.fmriprep_runs_on_disk``); its BOLD, mask, boldref and
     surfaces in *space*, and its raw events file, are attached when
     catalogued. Nothing is globbed: a run the catalog does not list is not
-    returned, so rebuild the catalog after new preprocessing.
+    returned, so in the lab rebuild the catalog after new preprocessing. A
+    copy's catalog rebuilds itself when its files change.
 
     Runs a person has marked ``exclude`` in the QC record are dropped unless
     ``include_excluded=True``, in which case they are returned with
@@ -179,10 +180,7 @@ def runs(
     Raises
     ------
     FileNotFoundError
-        The catalog does not exist (the message names how to build it).
-    core.catalog.CatalogRootMismatch
-        The catalog was built for another dataset root (a copy carrying the
-        cluster's catalog); the message names the rebuild command.
+        There is no dataset at the root.
     LookupError
         Nothing matched and a filter names a label the dataset lacks.
     MixedLocalizerDesignError
@@ -194,8 +192,8 @@ def runs(
         variant = default_variant(root / "derivatives")
     if variant not in FMRIPREP_VARIANTS:
         raise ValueError(f"variant {variant!r} is not one of {FMRIPREP_VARIANTS}")
-    db = catalog.catalog_path(root)
-    swept = (catalog.check_root(db, root) or {}).get("started_at")
+    db, sweep = catalog.for_root(root)
+    swept = (sweep or {}).get("started_at")
     deriv = DERIVATIVES_DIRS[variant]
     sub = catalog.bare_label(subject, "sub-")
     ses = catalog.bare_label(session, "ses-")

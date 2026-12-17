@@ -116,22 +116,22 @@ def test_shell_loader_follows_the_env_root(tmp_path):
 
 
 
-def test_catalog_built_for_another_root_is_refused(copy_root, tmp_path):
+def test_catalog_built_for_another_root_is_not_used(copy_root):
     """A copy carrying the cluster's catalog: its file list is the cluster's."""
     import duckdb
-    from core.catalog import CatalogRootMismatch
+    from core import catalog, copy_catalog
 
-    con = duckdb.connect(str(copy_root / "inventory" / "catalog.duckdb"))
+    db = catalog.catalog_path(copy_root)
+    con = duckdb.connect(str(db))
     con.execute("UPDATE sweep_meta SET value = ?",
                 ['{"root": "/cluster/mmmdata", "started_at": "x"}'])
     con.close()
-    from tests.mmmget_fixtures import SUBFIELD_TOML
-    local = tmp_path / "config" / "local.toml"
-    local.write_text(local.read_text() + SUBFIELD_TOML)
-    with pytest.raises(CatalogRootMismatch, match="duckbrain.catalog rebuild --root"):
-        mmmget.runs(subject="01", task="memory")
-    with pytest.raises(CatalogRootMismatch):
-        mmmget.roi("sub-01", "hipp:LH_CA1", space="T1w")
+    with pytest.raises(catalog.CatalogRootMismatch, match="duckbrain.catalog rebuild --root"):
+        catalog.check_root(db, copy_root)
+    (copy_root / "dataset_description.json").write_text("{}")
+    (run,) = mmmget.runs(subject="01", task="memory", run=1)
+    assert mmmget.provenance_records()[-1]["catalog_swept_at"] != "x"
+    assert copy_catalog.cached_path(copy_root).exists()
 
 
 def test_runs_records_when_the_catalog_was_swept(copy_root):

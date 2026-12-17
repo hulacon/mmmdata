@@ -6,6 +6,12 @@ import pytest
 from pathlib import Path
 
 
+@pytest.fixture(autouse=True)
+def _own_cache(tmp_path_factory, monkeypatch):
+    """Catalogs built by a test stay out of the user's real cache."""
+    monkeypatch.setenv("MMMDATA_CACHE_DIR", str(tmp_path_factory.mktemp("mmmdata-cache")))
+
+
 # ---------------------------------------------------------------------------
 # Sample IQM data for MRIQC test fixtures
 # ---------------------------------------------------------------------------
