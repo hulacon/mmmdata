@@ -1012,6 +1012,53 @@ def load_film_source(stimfeat: Path, rows: pd.DataFrame, model: str, feature: st
     return feats, names
 
 
+def fit_corpus_long(fit_corpora: Path, model: str, ids) -> tuple[pd.DataFrame, set[str], str]:
+    """A fit-corpus model's rows for films ``ids`` (long: ``stimulus_id``, ``time``, ``model``,
+    ``feature``, ``value``), the features its sidecars declare ``undefined``, and its dir.
+    Every film's file and sidecar must exist, and every sidecar must declare the same nulls."""
+    spec = FIT_CORPUS_FILM_MODELS[model]
+    root = Path(fit_corpora) / spec["dir"]
+    parts, gated = [], None
+    for sid in sorted(set(ids)):
+        csv, meta = root / sid / f"{model}_frames.csv", root / sid / f"{model}.meta.json"
+        if not csv.exists() or not meta.exists():
+            raise FileNotFoundError(f"{model}: {csv if not csv.exists() else meta} is missing")
+        nulls = json.loads(meta.read_text())["models"][model].get("nulls", {})
+        g = {f for f, v in nulls.items() if v.get("means") == "undefined"}
+        if gated is not None and g != gated:
+            raise RuntimeError(f"{model} {sid}: declares other undefined features than the first film")
+        gated = g
+        w = pd.read_csv(csv)
+        if set(w["stimulus_id"].astype(str)) != {sid}:
+            raise RuntimeError(f"{csv}: holds other stimuli than {sid!r}")
+        parts.append(w.melt(id_vars=["stimulus_id", "time"], var_name="feature", value_name="value"))
+    long = pd.concat(parts, ignore_index=True).assign(model=model)
+    return long[["stimulus_id", "time", "model", "feature", "value"]], gated, str(root)
+
+
+def load_fit_corpus_source(fit_corpora: Path, rows: pd.DataFrame, model: str, band: str | None
+                           ) -> tuple[dict[str, FrameFeatures], dict]:
+    """A fit-corpus model's arm source per window film (``FIT_CORPUS_FILM_MODELS``): its gated
+    values without indicators (``band`` None) or its one gate indicator (``band`` ``gate``)."""
+    spec = FIT_CORPUS_FILM_MODELS[model]
+    if band not in (None, FIT_CORPUS_GATE):
+        raise ValueError(f"model:{model}.{band}: a fit-corpus model offers model:{model} or "
+                         f"model:{model}.{FIT_CORPUS_GATE}")
+    long, gated, root = fit_corpus_long(fit_corpora, model, rows["stimulus_id"])
+    if spec["gate"] not in gated:
+        raise RuntimeError(f"{model}: gate feature {spec['gate']!r} is not declared undefined")
+    feats, names = film_model_features(long, rows, model, gated)
+    if band is None:
+        keep = [j for j, n in enumerate(names) if not n.endswith(":defined")]
+        name = model
+    else:
+        keep = [names.index(f"{spec['gate']}:defined")]
+        name = f"{model}.{FIT_CORPUS_GATE}"
+    out = {sid: FrameFeatures(f.stimulus_id, f.times, f.x[:, keep], f.frame_s, {name: slice(0, len(keep))})
+           for sid, f in feats.items()}
+    return out, {"source": root, "features": [names[j] for j in keep], "gate": spec["gate"]}
+
+
 def stack_bands(parts: list[dict[str, FrameFeatures]]) -> dict[str, FrameFeatures]:
     """Per stimulus, several feature sets' bands side by side, in ``parts`` order.
 
@@ -1411,6 +1458,19 @@ COMMON_GROUP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 #: counterpart; ``MODEL_TABLES``): model -> its films store table.
 FILM_ONLY_MODELS = {"motion": "movies_frames", "moten": "movies_frames",
                     "conversation": "movies_audio_frames", "speech_rate": "movies_audio_frames"}
+#: Film models an arm reads from a psytwill fit-corpus screen, not the store: candidates a
+#: release did not take, so the store does not carry them (mmmdata-agents space-query step 2).
+#: model -> ``dir`` (under the fit corpora, holding ``<film>/<model>_frames.csv`` and
+#: ``<model>.meta.json`` per film, the extractor's own run output) and ``gate`` (the feature
+#: whose ``undefined`` rows are exactly the run's content gate, e.g. not speech).
+#:
+#: Their gate is a band of its own. ``model:<m>`` is the gated values, nested as in model
+#: spaces but **without** ``:defined`` indicators; ``model:<m>.gate`` is one column, the gate
+#: feature's indicator. So presence and content can sit in different groups: a speech-on band
+#: in a shared baseline, and the phone shares above it. Twenty-one near-copies of one gate would
+#: otherwise ride in with the content.
+FIT_CORPUS_FILM_MODELS = {"phonetics": {"dir": "c2-screen/films", "gate": "phonetics_rate"}}
+FIT_CORPUS_GATE = "gate"
 CTRL_SOURCE = re.compile(r"ctrl:([a-z0-9][a-z0-9_-]*)\.([a-z0-9][a-z0-9_-]*)(?:\.d(\d{3}))?")
 #: ``<arm>@d<NNN>``: the arm with its control set replaced by draw NNN.
 DRAW_ARM = re.compile(r"(.+)@d(\d{3})")
@@ -1518,9 +1578,23 @@ def readout_arms(pool: str) -> dict[str, dict[str, tuple[str, ...]]]:
 
 COMMON_ARMS.update({a: d for pool in READOUT_POOLS for a, d in readout_arms(pool).items()})
 
+#: mmmdata-agents space-query step 2: is the acoustics-to-speech gradient in the films with the
+#: concept features themselves (de Heer et al. 2017's spectral and articulatory levels)? Speech
+#: presence is the shared baseline (word onsets and the phonetics run's diarize speech gate), so
+#: the speech group's unique share is which speech sounds, not whether someone is talking.
+#: Acoustics keeps level (``loudness``; spectral flux is level-dependent too).
+COMMON_ARMS["sq-gradient"] = {
+    "onoff": ("word-on", "model:phonetics.gate"),
+    "acoustic": ("model:spectral", "model:loudness"),
+    "speech": ("model:phonetics",),
+}
+
 
 def source_model_table(model: str, src: str = "") -> str:
-    """The films store table of a model an arm may name; ``ValueError`` otherwise."""
+    """The films store table of a model an arm may name; ``ValueError`` otherwise. A fit-corpus
+    model (``FIT_CORPUS_FILM_MODELS``) has no store table: its fit-corpus dir is returned."""
+    if model in FIT_CORPUS_FILM_MODELS:
+        return FIT_CORPUS_FILM_MODELS[model]["dir"]
     if model in FILM_ONLY_MODELS:
         return FILM_ONLY_MODELS[model]
     space = f"{MODEL_PREFIX}{model}"
@@ -1844,6 +1918,8 @@ def film_sources(paths: "Paths", rows: pd.DataFrame, srcs: list[str]
                                         rows, grid)
         elif kind == "block":
             per[s] = film_block_features(paths, name[len("block-"):], rows, grid, tokens, wordless)
+        elif kind == "model" and name in FIT_CORPUS_FILM_MODELS:
+            per[s], gates[source_band(s)] = load_fit_corpus_source(paths.fit_corpora, rows, name, band)
         elif kind == "model":
             b = source_band(s)
             feats, names = load_film_source(paths.stimfeat, rows, name, band)

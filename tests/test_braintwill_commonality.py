@@ -366,6 +366,63 @@ def test_a_one_feature_model_source_keeps_that_feature_under_its_own_band(harnes
         harness.load_film_source(Path("."), rows, "speech_rate", "speech_rate_nope")
 
 
+def _fit_corpus_film(root: Path, sid="film-a", n=30, speech=range(10, 20)):
+    """A phonetics-like fit-corpus run: centre-stamped, ``phonetics_rate`` defined only on speech
+    bins, ``phonetics_vowel`` also missing on one speech bin (no phone mass there)."""
+    import json
+
+    d = root / "c2-screen" / "films" / sid
+    d.mkdir(parents=True, exist_ok=True)
+    sp = np.zeros(n, bool)
+    sp[list(speech)] = True
+    rate = np.where(sp, np.arange(n, dtype=float), np.nan)
+    vowel = np.where(sp, np.linspace(0, 1, n), np.nan)
+    vowel[speech[0]] = np.nan
+    pd.DataFrame({"stimulus_id": sid, "time": np.arange(n) * 0.5 + 0.25, "phonetics_vowel": vowel,
+                  "phonetics_rate": rate}).to_csv(d / "phonetics_frames.csv", index=False)
+    nulls = {f: {"means": "undefined", "when": "not speech"} for f in ("phonetics_vowel", "phonetics_rate")}
+    (d / "phonetics.meta.json").write_text(json.dumps({"models": {"phonetics": {"nulls": nulls}}}))
+    return sp
+
+
+def test_a_fit_corpus_model_splits_its_gate_from_its_values(harness, tmp_path):
+    sp = _fit_corpus_film(tmp_path)
+    rows = _film_row()
+    on = harness.window_bins(np.array([7, 8]) * 1.5, 1.5, 30)
+    vals, lab = harness.load_fit_corpus_source(tmp_path, rows, "phonetics", None)
+    f = vals["film-a"]
+    assert f.bands == {"phonetics": slice(0, 2)} and lab["features"] == ["phonetics_rate", "phonetics_vowel"]
+    assert not np.any(f.x[~on]) and not np.any(f.x[~sp])  # 0 off the window and off speech
+    gate, lab = harness.load_fit_corpus_source(tmp_path, rows, "phonetics", "gate")
+    g = gate["film-a"]
+    assert g.bands == {"phonetics.gate": slice(0, 1)} and lab["features"] == ["phonetics_rate:defined"]
+    w = sp & on
+    np.testing.assert_allclose(g.x[on, 0], w[on] - w[on].mean())
+    assert not np.any(g.x[~on])
+
+
+def test_a_fit_corpus_model_refuses_a_missing_film_another_band_and_an_undeclared_gate(harness, tmp_path):
+    import json
+
+    _fit_corpus_film(tmp_path)
+    with pytest.raises(FileNotFoundError, match="film-b"):
+        harness.load_fit_corpus_source(tmp_path, _film_row("film-b"), "phonetics", None)
+    with pytest.raises(ValueError, match="offers model:phonetics or model:phonetics.gate"):
+        harness.load_fit_corpus_source(tmp_path, _film_row(), "phonetics", "phonetics_vowel")
+    meta = tmp_path / "c2-screen" / "films" / "film-a" / "phonetics.meta.json"
+    meta.write_text(json.dumps({"models": {"phonetics": {"nulls": {}}}}))
+    with pytest.raises(RuntimeError, match="gate feature 'phonetics_rate' is not declared undefined"):
+        harness.load_fit_corpus_source(tmp_path, _film_row(), "phonetics", None)
+
+
+def test_the_gradient_arm_puts_speech_presence_in_the_baseline(harness):
+    decl = harness.check_arm("sq-gradient")
+    assert list(decl) == ["onoff", "acoustic", "speech"]
+    assert harness.common_merge("sq-gradient", ("onoff", "speech")) == {
+        "onoff": ("onoff", "phonetics.gate"), "speech": ("phonetics",)}
+    assert harness.source_model_table("phonetics") == "c2-screen/films"
+
+
 def _cache(root: Path, sid: str, n_frames: int, width: int = 3, stamp_offset: float = 0.0):
     d = root / "vgg19"
     d.mkdir(parents=True, exist_ok=True)
