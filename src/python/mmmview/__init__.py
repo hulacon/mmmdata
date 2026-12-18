@@ -157,7 +157,6 @@ from resultsview import page as resultspage
 EXIT_UNPLACEABLE = 2
 EXIT_RENDER = 3
 R2_FLOOR_DEFAULT = 10.0   # percent, as build_brain_viewer.py
-ARTIFACT_CAP_MB = 16.0    # claude.ai artifact route; larger bundles are file:// only
 PROFILE_VERSION = 4       # bump when a display profile or the viewer page
                           # changes: keys change, existing bundles rebuild
                           # (4: crosshair readout box)
@@ -546,6 +545,26 @@ def roots_for(path, deriv_override=None):
         return roots
     return dataclasses.replace(roots, bids=share, deriv=share / "derivatives",
                                catalog_db=share / "inventory" / "catalog.duckdb")
+
+
+class NoDataset(Exception):
+    """No path was given, and there is no dataset here to default to."""
+
+
+def default_root(deriv_override=None):
+    """What `mmmview` opens when given no path: the shared copy the working
+    directory is in, else the configured dataset. Off the lab's machines the
+    configured one does not exist, and saying so beats a blank page."""
+    here = share_root(Path.cwd())
+    if here is not None:
+        return here
+    bids = load_roots(deriv_override).bids
+    if bids.is_dir():
+        return bids
+    raise NoDataset(
+        f"no dataset to open: the configured one ({bids}) is not on this "
+        "machine. Give the path of your copy, for example: "
+        "mmmview /path/to/mmmdata-share")
 
 
 @dataclass
@@ -1162,9 +1181,11 @@ def _renderer(env, name):
     if env and (Path(env) / "bin" / name).exists():
         return str(Path(env) / "bin" / name), None
     found = shutil.which(name)
-    where = ("paths.stimfeat_env is not set in config" if not env else
-             f"paths.stimfeat_env ({env}) has no {name}")
-    return found or name, f"{where}; running {name} from PATH"
+    # An env that is not on this machine (the lab's, off the cluster) is not
+    # worth a note; one that exists but lacks the tool is.
+    note = (f"paths.stimfeat_env ({env}) has no {name}; running {name} from PATH"
+            if env and Path(env).is_dir() else None)
+    return found or name, note
 
 
 def missing_tool(plan):
@@ -2892,16 +2913,20 @@ def serve_main(argv):
                     "prints carries a random key; requests without it are "
                     "refused.")
     ap.add_argument("root", nargs="?", help="directory to serve "
-                    "(default: the configured BIDS root)")
+                    "(default: the copy of the dataset you are in, else "
+                    "the configured BIDS root)")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--bind", default="127.0.0.1")
     ap.add_argument("--no-open", action="store_true")
     ap.add_argument("--deriv-root", help="override config derivatives root")
     args = ap.parse_args(argv)
 
-    roots = (roots_for(args.root, args.deriv_root) if args.root
-             else load_roots(args.deriv_root))
-    root = Path(args.root) if args.root else roots.bids
+    try:
+        root = Path(args.root) if args.root else default_root(args.deriv_root)
+    except NoDataset as exc:
+        print(f"mmmview: {exc}", file=sys.stderr)
+        return EXIT_UNPLACEABLE
+    roots = roots_for(root, args.deriv_root)
     refusal = sourcedata_refusal(root)
     if refusal:
         print(f"mmmview: {refusal}", file=sys.stderr)
@@ -3775,7 +3800,8 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("path", type=Path, nargs="?",
                     help="a file or folder in the dataset (default: the "
-                         "whole dataset)")
+                         "copy of the dataset you are in, else the "
+                         "configured dataset)")
     ap.add_argument("--no-open", action="store_true",
                     help="build only; print the output path")
     ap.add_argument("--out-dir", help="override <sub-##>/viz/")
@@ -3798,7 +3824,11 @@ def main(argv=None):
         if not live:
             ap.error("a path is needed when there is no terminal or with "
                      "--no-open")
-        args.path = load_roots(args.deriv_root).bids
+        try:
+            args.path = default_root(args.deriv_root)
+        except NoDataset as exc:
+            print(f"mmmview: {exc}", file=sys.stderr)
+            return EXIT_UNPLACEABLE
     refusal = sourcedata_refusal(args.path)
     if refusal:
         print(f"mmmview: {refusal}", file=sys.stderr)
@@ -3867,7 +3897,8 @@ def _render_and_open(plans, opts, no_open, index_features=False):
         for m in plan.messages:
             print(f"mmmview: note: {m}", file=sys.stderr)
         if (plan.renderer in ("features", "movies")
-                and (opts.force or not is_current(plan))):
+                and (opts.force or (plan.shipped is None
+                                    and not is_current(plan)))):
             print(f"building {plan.out}"
                   + (" (the full film set takes about 8 minutes on 4 cores)"
                      if plan.renderer == "movies" else ""), flush=True)
@@ -3879,11 +3910,8 @@ def _render_and_open(plans, opts, no_open, index_features=False):
                   file=sys.stderr)
             return EXIT_RENDER
         mb = out.stat().st_size / 1e6
-        cap = ("" if mb <= ARTIFACT_CAP_MB else
-               f"  [exceeds the {ARTIFACT_CAP_MB:.0f} MB artifact cap — "
-               "file:// only]")
         print(f"{'wrote' if built else 'current'} {out}  ({mb:.1f} MB, "
-              f"{plan.renderer}){cap}")
+              f"{plan.renderer})")
         outs.append(out)
 
     # a viz dir holding several bundles gets a pulldown index; open that

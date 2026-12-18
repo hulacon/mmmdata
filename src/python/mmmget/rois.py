@@ -65,6 +65,12 @@ def _schaefer(subject, name, n_rois, networks, region, space, cfg) -> ROI:
     # entities and the catalog indexes no files under derivatives/atlases.
     atlases = Path(_config.mmmget_section(cfg).get(
         "atlases_dir", Path(cfg["paths"]["output_dir"]) / "atlases"))
+    if not atlases.is_dir():
+        raise SourceNotConfigured(
+            f"{name}: there is no atlas folder at {atlases}, so the Schaefer "
+            "parcels are not available here (a copy of the shared dataset "
+            "may not include derivatives/atlases). To use atlases kept "
+            "elsewhere, set atlases_dir in an [mmmget] table of the config")
     path, labels = load_schaefer_atlas(n_rois=n_rois, networks=networks,
                                        atlases_dir=str(atlases))
     if labels.empty:

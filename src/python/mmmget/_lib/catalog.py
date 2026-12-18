@@ -160,7 +160,9 @@ def connect_readonly(db_path: Path | str) -> duckdb.DuckDBPyConnection:
             "Build it with the duckbrain engine, in an environment that has "
             "duckbrain installed: "
             "python -m duckbrain.catalog rebuild --root <bids_root> "
-            "(on the lab cluster: sbatch scripts/catalog_rebuild.sbatch)."
+            "(on the lab cluster: sbatch scripts/catalog_rebuild.sbatch). "
+            "A copy of the shared dataset needs no build: mmmget's getters "
+            "index the copy themselves on first use."
         )
     # read_only protects the catalog itself, not the filesystem: DuckDB's
     # file functions (read_csv, glob, COPY ... TO) would otherwise reach any

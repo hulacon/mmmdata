@@ -583,7 +583,26 @@ class TestDispatch:
         bare = Roots(roots.deriv, roots.bids, None, None)
         plan = resolve(classify(csv)[0], bare)
         assert plan.command[0] == "word2psy"
-        assert any("stimfeat_env" in m for m in plan.messages)
+        assert not plan.messages
+
+    def test_env_not_on_this_machine_is_not_mentioned(self, roots, tmp_path, monkeypatch):
+        # the packaged config names the lab's env; elsewhere it is absent
+        monkeypatch.setattr(mmmview.shutil, "which", lambda *_: None)
+        csv = self._feat(tmp_path, "twp1000", "lexical_norms",
+                         {"extractor": "word2psy"})
+        away = Roots(roots.deriv, roots.bids, tmp_path / "no-such-env", None)
+        plan = resolve(classify(csv)[0], away)
+        assert plan.command[0] == "word2psy" and not plan.messages
+
+    def test_env_without_the_tool_says_so(self, roots, tmp_path, monkeypatch):
+        monkeypatch.setattr(mmmview.shutil, "which", lambda *_: None)
+        csv = self._feat(tmp_path, "twp1000", "lexical_norms",
+                         {"extractor": "word2psy"})
+        (tmp_path / "bare-env" / "bin").mkdir(parents=True)
+        bare = Roots(roots.deriv, roots.bids, tmp_path / "bare-env", None)
+        plan = resolve(classify(csv)[0], bare)
+        assert plan.command[0] == "word2psy"
+        assert any("has no word2psy" in m for m in plan.messages)
 
     def test_features_render_runs_command_and_passes_stderr(self, roots, tmp_path):
         csv = self._feat(tmp_path, "twp1000", "lexical_norms",
