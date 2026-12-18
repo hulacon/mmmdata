@@ -25,8 +25,8 @@ You need Python 3.11 or newer.
 pip install mmmdata
 ```
 
-This installs `mmmview`, `mmmget` (the Python loader, see
-[mmmget](code/mmmget)) and nothing from the lab's processing code. A fresh
+This installs `mmmview`, `mmmget` (the Python loader, see the
+[mmmget guide](mmmget-guide)) and nothing from the lab's processing code. A fresh
 virtual environment with it is about 420 MB.
 
 ## Open your copy
