@@ -525,6 +525,36 @@ def test_stimfeat_inside_a_shared_copy_lists_that_copy(tree, roots, tmp_path, mo
     assert out.startswith("set ") and str(copy) in out
 
 
+@pytest.fixture
+def copy_with_glm_and_prf(tree, roots, tmp_path, monkeypatch):
+    """A shared copy holding a GLM tree and a pRF tree, entered from a
+    terminal whose config names another dataset."""
+    copy = tmp_path / "copy"
+    touch(copy / ".mmmdata-share")
+    glm = copy / "derivatives" / "nilearn_glm"
+    name = "sub-01_task-x_space-T1w_contrast-aVsB_stat-z_desc-AR1_statmap.nii.gz"
+    image(glm / "sub-01" / "func" / name)
+    touch(glm / "maps.tsv", "subject\tsession\ttask\trun\themi\tspace\tres\tcontrast\tstat\tdesc\tpath\n"
+          f"01\t\tx\t\t\tT1w\t\taVsB\tz\tAR1\tsub-01/func/{name}\n")
+    image(copy / "derivatives" / "prf" / "sub-01" / "sub-01_space-T1w_desc-r2_prf.nii.gz")
+    monkeypatch.setattr(mmmview, "load_roots", lambda *_: dataclasses.replace(
+        roots, deriv=tmp_path / "lab" / "derivatives", bids=tmp_path / "lab"))
+    monkeypatch.chdir(copy / "derivatives")
+    return copy
+
+
+def test_glm_inside_a_shared_copy_lists_that_copy(copy_with_glm_and_prf, capsys):
+    assert mmmview.glm_main([]) == 0
+    out = capsys.readouterr().out
+    assert "sub-01" in out and str(copy_with_glm_and_prf) in out
+
+
+def test_prf_inside_a_shared_copy_lists_that_copy(copy_with_glm_and_prf, capsys):
+    assert mmmview.prf_main([]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("sub-01") and str(copy_with_glm_and_prf) in out
+
+
 @pytest.mark.parametrize("name,drawn", [
     ("loudness_frames", True), ("transcribe_transcript", True), ("beats_beats", False),
     ("transcribe_transcript_words", False), ("ebind_audio_frames", False)])
