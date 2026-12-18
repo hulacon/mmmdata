@@ -1179,12 +1179,16 @@ def install_line(tool):
     return f'pip install "{pkg} @ git+https://github.com/hulacon/{pkg}"'
 
 
+def _and(names):
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def missing_message(tools, count=None):
     """What is missing and how to get it, for a set of renderer names."""
     tools = sorted(set(tools))
     pkgs = [RENDERER_PACKAGES.get(t, t) for t in tools]
-    named = ", ".join(t if RENDERER_PACKAGES.get(t, t) == t
-                      else f"{t} (from {RENDERER_PACKAGES[t]})" for t in tools)
+    named = _and([t if RENDERER_PACKAGES.get(t, t) == t
+                  else f"{t} (from {RENDERER_PACKAGES[t]})" for t in tools])
     if count is None:
         head = f"{named} {'is' if len(tools) == 1 else 'are'} not installed here."
     else:
@@ -1193,10 +1197,11 @@ def missing_message(tools, count=None):
                 "installed here; the tables still open as tables.")
     heavy = [p for p in pkgs if p in HEAVY_RENDERERS]
     return " ".join(
-        [head, "Not on PyPI; to build the dashboards, install from GitHub:"]
-        + [install_line(t) + ";" for t in tools]
-        + ([f"{' and '.join(heavy)} bring{'s' if len(heavy) == 1 else ''} "
-            "torch."] if heavy else [])
+        [head, f"{'It is' if len(pkgs) == 1 else 'They are'} not on PyPI; "
+               "to build the dashboards, install from GitHub: "
+               + "; ".join(install_line(t) for t in tools) + "."]
+        + ([f"{_and(heavy)} bring{'s' if len(heavy) == 1 else ''} torch."]
+           if heavy else [])
         + ["Or set paths.stimfeat_env to an environment that has "
            f"{'it' if len(tools) == 1 else 'them'}."])
 
