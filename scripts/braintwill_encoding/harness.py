@@ -1059,6 +1059,21 @@ def load_fit_corpus_source(fit_corpora: Path, rows: pd.DataFrame, model: str, ba
     return out, {"source": root, "features": [names[j] for j in keep], "gate": spec["gate"]}
 
 
+def film_text_source(stimfeat: Path, rows: pd.DataFrame, model: str, feature: str | None,
+                     onsets: pd.DataFrame, grid: dict[str, int]) -> tuple[dict[str, FrameFeatures], dict]:
+    """A text model's arm source per window film (``load_film_text``'s placement), all its
+    features or ``feature`` alone, under band ``<model>`` or ``<model>.<feature>``."""
+    feats, names = load_film_text(stimfeat, rows, model, onsets, grid)
+    if feature is None:
+        return feats, {"placement": "word grid at token onsets, centred over word-on bins", "features": names}
+    if feature not in names:
+        raise ValueError(f"{model}: no feature {feature!r} in the store (features: {names})")
+    j, band = names.index(feature), f"{model}.{feature}"
+    out = {sid: FrameFeatures(f.stimulus_id, f.times, f.x[:, [j]], f.frame_s, {band: slice(0, 1)})
+           for sid, f in feats.items()}
+    return out, {"placement": "word grid at token onsets, centred over word-on bins", "features": [feature]}
+
+
 def stack_bands(parts: list[dict[str, FrameFeatures]]) -> dict[str, FrameFeatures]:
     """Per stimulus, several feature sets' bands side by side, in ``parts`` order.
 
@@ -1429,8 +1444,9 @@ COMMON_GROUP_NAME = re.compile(r"[a-z][a-z0-9_]*")
 #:
 #: Sources:
 #:
-#: - ``model:<m>`` a read-(b) visual or audio model space (``MODEL_TABLES``; text models need
-#:   the word grid and are not offered yet), or a film-only model (``FILM_ONLY_MODELS``);
+#: - ``model:<m>`` a read-(b) model space (``MODEL_TABLES``; a text model is placed on the word
+#:   grid, as films text spaces are), a film-only model (``FILM_ONLY_MODELS``,
+#:   ``FILM_TEXT_ONLY_MODELS``), or a fit-corpus model (``FIT_CORPUS_FILM_MODELS``);
 #: - ``model:<m>.<feature>`` one feature of such a model, alone (e.g. word rate,
 #:   ``speech_rate.speech_rate_words``);
 #: - ``cache:<space>.<band>`` one band of a functional-space feature cache
@@ -1471,6 +1487,11 @@ FILM_ONLY_MODELS = {"motion": "movies_frames", "moten": "movies_frames",
 #: otherwise ride in with the content.
 FIT_CORPUS_FILM_MODELS = {"phonetics": {"dir": "c2-screen/films", "gate": "phonetics_rate"}}
 FIT_CORPUS_GATE = "gate"
+#: Word-table models an arm may name that are not read-(b) text spaces (no TB counterpart).
+#: Every text source (these and ``MODEL_TABLES[TEXT_TABLE]``) is placed as films text spaces
+#: are: on the word grid at token onsets, centred over the window's word-on bins, 0 off, a
+#: missing value left undefined, no indicators (word-on is its own source, ``word-on``).
+FILM_TEXT_ONLY_MODELS = ("lexical_norms_experiential",)
 CTRL_SOURCE = re.compile(r"ctrl:([a-z0-9][a-z0-9_-]*)\.([a-z0-9][a-z0-9_-]*)(?:\.d(\d{3}))?")
 #: ``<arm>@d<NNN>``: the arm with its control set replaced by draw NNN.
 DRAW_ARM = re.compile(r"(.+)@d(\d{3})")
@@ -1588,6 +1609,14 @@ COMMON_ARMS["sq-gradient"] = {
     "acoustic": ("model:spectral", "model:loudness"),
     "speech": ("model:phonetics",),
 }
+#: space-query step 2, option 2 (Ben, 2026-12-17): the speech end moved up to word content, de
+#: Heer's semantic level. The same baseline and acoustics; the content group is a word embedding
+#: (``fasttext``, de Heer's level) or nameable experiential semantic norms. Neither is a
+#: psytwill-space 0.3.0 member.
+for _tag, _src in (("fasttext", "model:fasttext"), ("experiential", "model:lexical_norms_experiential")):
+    COMMON_ARMS[f"sq-semantic-{_tag}"] = {"onoff": COMMON_ARMS["sq-gradient"]["onoff"],
+                                          "acoustic": COMMON_ARMS["sq-gradient"]["acoustic"],
+                                          "semantic": (_src,)}
 
 
 def source_model_table(model: str, src: str = "") -> str:
@@ -1597,11 +1626,11 @@ def source_model_table(model: str, src: str = "") -> str:
         return FIT_CORPUS_FILM_MODELS[model]["dir"]
     if model in FILM_ONLY_MODELS:
         return FILM_ONLY_MODELS[model]
+    if model in FILM_TEXT_ONLY_MODELS:
+        return TEXT_TABLE
     space = f"{MODEL_PREFIX}{model}"
     if space not in MODEL_SPACES:
         raise ValueError(f"source {src!r}: no read-(b) or film-only model {model!r}")
-    if MODEL_SPACES[space][0] == TEXT_TABLE:
-        raise ValueError(f"source {src!r}: text models are not offered in commonality arms yet")
     return MODEL_SPACES[space][0]
 
 
@@ -1899,12 +1928,14 @@ def film_sources(paths: "Paths", rows: pd.DataFrame, srcs: list[str]
     """Each arm source's band per window film (a centred modulator, as model spaces), keyed by
     source, and the indicator gates prune_indicators kept for each model source."""
     kinds = [common_source(s)[0] for s in srcs]
-    onsets = film_word_onsets(paths.stimfeat) if "word-on" in kinds else None
+    text = any(k == "model" and source_model_table(common_source(s)[1], s) == TEXT_TABLE for k, s in zip(kinds, srcs))
+    onsets = film_word_onsets(paths.stimfeat) if "word-on" in kinds or text else None
     words = any(k == "block" and block_stream(common_source(s)[1][len("block-"):]) in CHUNK_BLOCKS
                 for k, s in zip(kinds, srcs))
     tokens = film_word_chunks(paths.stimfeat) if words else None
     wordless = film_wordless_chunks(paths.stimfeat) if words else None
-    grid = film_grid(paths.stimfeat, rows) if {"word-on", "cuts", "cache", "ctrl", "block"} & set(kinds) else None
+    grid = (film_grid(paths.stimfeat, rows) if text or {"word-on", "cuts", "cache", "ctrl", "block"} & set(kinds)
+            else None)
     per, gates = {}, {}
     for s in srcs:
         kind, name, band = common_source(s)
@@ -1918,6 +1949,8 @@ def film_sources(paths: "Paths", rows: pd.DataFrame, srcs: list[str]
                                         rows, grid)
         elif kind == "block":
             per[s] = film_block_features(paths, name[len("block-"):], rows, grid, tokens, wordless)
+        elif kind == "model" and source_model_table(name, s) == TEXT_TABLE:
+            per[s], gates[source_band(s)] = film_text_source(paths.stimfeat, rows, name, band, onsets, grid)
         elif kind == "model" and name in FIT_CORPUS_FILM_MODELS:
             per[s], gates[source_band(s)] = load_fit_corpus_source(paths.fit_corpora, rows, name, band)
         elif kind == "model":

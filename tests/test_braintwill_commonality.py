@@ -273,7 +273,6 @@ def test_a_group_shares_its_columns_spec_across_subsets(harness):
 
 
 @pytest.mark.parametrize("arm, msg", [
-    ({"a": ("model:fasttext",), "b": ("word-on",)}, "text models"),
     ({"a": ("cache:vgg19.conv9_9",), "b": ("word-on",)}, "cache:<space>.<band>"),
     ({"a": ("model:nope",), "b": ("word-on",)}, "no read-\\(b\\) or film-only model"),
     ({"a": ("model:motion.",), "b": ("word-on",)}, "model:<m>.<feature>"),
@@ -421,6 +420,29 @@ def test_the_gradient_arm_puts_speech_presence_in_the_baseline(harness):
     assert harness.common_merge("sq-gradient", ("onoff", "speech")) == {
         "onoff": ("onoff", "phonetics.gate"), "speech": ("phonetics",)}
     assert harness.source_model_table("phonetics") == "c2-screen/films"
+
+
+def test_text_models_are_arm_sources_on_the_word_table(harness):
+    for m in harness.MODEL_TABLES[harness.TEXT_TABLE] + harness.FILM_TEXT_ONLY_MODELS:
+        assert harness.source_model_table(m) == harness.TEXT_TABLE
+    assert f"{harness.MODEL_PREFIX}lexical_norms_experiential" not in harness.MODEL_SPACES
+    for tag, src in (("fasttext", "model:fasttext"), ("experiential", "model:lexical_norms_experiential")):
+        decl = harness.check_arm(f"sq-semantic-{tag}")
+        assert decl["semantic"] == (src,) and decl["onoff"] == harness.COMMON_ARMS["sq-gradient"]["onoff"]
+
+
+def test_a_text_source_keeps_one_feature_under_its_own_band(harness, monkeypatch):
+    x = np.arange(12, dtype=float).reshape(6, 2)
+    f = harness.FrameFeatures("film-a", np.arange(6) * 0.5, x, 0.5, {"lexical_norms": slice(0, 2)})
+    monkeypatch.setattr(harness, "load_film_text",
+                        lambda stimfeat, rows, model, onsets, grid: ({"film-a": f}, ["lexical_norms_a", "lexical_norms_b"]))
+    one, lab = harness.film_text_source(Path("."), None, "lexical_norms", "lexical_norms_b", None, None)
+    assert one["film-a"].bands == {"lexical_norms.lexical_norms_b": slice(0, 1)} and lab["features"] == ["lexical_norms_b"]
+    np.testing.assert_array_equal(one["film-a"].x[:, 0], x[:, 1])
+    whole, _ = harness.film_text_source(Path("."), None, "lexical_norms", None, None, None)
+    assert whole["film-a"] is f
+    with pytest.raises(ValueError, match="no feature 'lexical_norms_z'"):
+        harness.film_text_source(Path("."), None, "lexical_norms", "lexical_norms_z", None, None)
 
 
 def _cache(root: Path, sid: str, n_frames: int, width: int = 3, stamp_offset: float = 0.0):
