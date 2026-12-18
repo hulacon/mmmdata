@@ -4,6 +4,7 @@ What must hold: no file is missing from its folder's page, nobody gets in
 without the link, and nothing is written into raw data or a shared copy.
 """
 
+import dataclasses
 import gzip
 import http.client
 import json
@@ -468,6 +469,60 @@ def test_a_dashboard_is_offered_only_where_its_tool_is(tree, roots, monkeypatch)
     assert mmmview.offered_plans(csv_, roots, Opts()) == []
     monkeypatch.setattr(mmmview.shutil, "which", lambda *_: "/bin/word2psy")
     assert mmmview.offered_plans(csv_, roots, Opts())
+
+
+def word2psy_table(tree, name="m"):
+    csv_ = touch(tree / f"derivatives/stimuli_features/set/{name}.csv", "stimulus_id,a\nx,1\n")
+    touch(csv_.with_name(f"{name}.meta.json"), json.dumps({"extractor": "word2psy"}))
+    return csv_
+
+
+def test_a_page_says_which_tool_its_dashboards_need(tree, serve, monkeypatch):
+    word2psy_table(tree, "m")
+    word2psy_table(tree, "n")
+    monkeypatch.setattr(mmmview.shutil, "which", lambda *_: None)
+    port = serve()
+    _, _, html = ask(port, "/derivatives/stimuli_features/set")
+    assert "2 dashboards here need word2psy" in html
+    assert "git+https://github.com/hulacon/word2psy" in html
+    assert "/__table?path=" in html                 # the rows still open
+    monkeypatch.setattr(mmmview.shutil, "which", lambda name, *_: f"/bin/{Path(name).name}")
+    _, _, html = ask(port, "/derivatives/stimuli_features/set")
+    assert "need word2psy" not in html and "__build?path=" in html
+
+
+def test_the_command_names_the_missing_tool(tree, roots, monkeypatch):
+    plan = mmmview.resolve(mmmview.view_targets(word2psy_table(tree))[0], roots, Opts())
+    monkeypatch.setattr(mmmview.shutil, "which", lambda *_: None)
+    with pytest.raises(mmmview.RenderError) as err:
+        mmmview.render(plan)
+    msg = str(err.value)
+    assert "word2psy is not installed here" in msg
+    assert 'pip install "word2psy @ git+https://github.com/hulacon/word2psy"' in msg
+    assert "Errno" not in msg
+
+
+def test_an_absent_configured_env_falls_back_to_path(tree, roots, tmp_path, monkeypatch):
+    """Off the cluster the packaged config still names the lab's env; a tool
+    installed in the user's own environment must still be found."""
+    roots = dataclasses.replace(roots, stimfeat_env=tmp_path / "no-such-env")
+    monkeypatch.setattr(mmmview.shutil, "which",
+                        lambda name, *_: "/opt/bin/word2psy"
+                        if name in ("word2psy", "/opt/bin/word2psy") else None)
+    plans = mmmview.offered_plans(word2psy_table(tree), roots, Opts())
+    assert plans and plans[0].command[0] == "/opt/bin/word2psy"
+
+
+def test_stimfeat_inside_a_shared_copy_lists_that_copy(tree, roots, tmp_path, monkeypatch, capsys):
+    copy = tmp_path / "copy"
+    touch(copy / ".mmmdata-share")
+    word2psy_table(copy, "m")
+    monkeypatch.setattr(mmmview, "load_roots", lambda *_: dataclasses.replace(
+        roots, deriv=tmp_path / "lab" / "derivatives", bids=tmp_path / "lab"))
+    monkeypatch.chdir(copy / "derivatives")
+    assert mmmview.stimfeat_main([]) in (0, None)
+    out = capsys.readouterr().out
+    assert out.startswith("set ") and str(copy) in out
 
 
 @pytest.mark.parametrize("name,drawn", [

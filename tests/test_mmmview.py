@@ -75,6 +75,8 @@ def roots(tmp_path):
     touch(bids / "stimuli" / "shared1000" / "images" / "shared0001_nsd00001.png")
     env = tmp_path / "stimfeat"
     (env / "bin").mkdir(parents=True)
+    for tool in ("viz2psy-viz", "aud2psy", "word2psy", "psytwill"):
+        touch(env / "bin" / tool)       # mmmview uses the env only when it has the tool
     return Roots(deriv=d, bids=bids, stimfeat_env=env, catalog_db=None)
 
 
@@ -574,7 +576,8 @@ class TestDispatch:
                                     "viz", "browse"]
         assert "-o" in plan.command and not plan.messages
 
-    def test_no_stimfeat_env_runs_from_path(self, roots, tmp_path):
+    def test_no_stimfeat_env_runs_from_path(self, roots, tmp_path, monkeypatch):
+        monkeypatch.setattr(mmmview.shutil, "which", lambda *_: None)
         csv = self._feat(tmp_path, "twp1000", "lexical_norms",
                          {"extractor": "word2psy"})
         bare = Roots(roots.deriv, roots.bids, None, None)
