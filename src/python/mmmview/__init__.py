@@ -3358,7 +3358,9 @@ def glm_main(argv):
     ap.add_argument("--deriv-root", help="override config derivatives root")
     args = ap.parse_args(argv)
 
-    roots = load_roots(args.deriv_root)
+    # run inside a shared copy (or given its maps.tsv), it reads that copy
+    roots = roots_for(Path(args.maps) if args.maps else Path.cwd(),
+                      args.deriv_root)
     maps = Path(args.maps) if args.maps else roots.deriv / args.tree / "maps.tsv"
     try:
         rows = load_maps_index(maps)
@@ -3438,7 +3440,7 @@ def prf_main(argv):
     ap.add_argument("--deriv-root", help="override config derivatives root")
     args = ap.parse_args(argv)
 
-    roots = load_roots(args.deriv_root)
+    roots = roots_for(Path.cwd(), args.deriv_root)   # inside a copy: that copy
     tree = roots.deriv / args.tree
     subs = sorted(p.name[4:] for p in tree.glob("sub-*") if p.is_dir())
     if not subs:
