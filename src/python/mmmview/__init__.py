@@ -122,6 +122,7 @@ paths.bids_project_dir, paths.stimfeat_env.
 
 import argparse
 import csv
+import collections
 import dataclasses
 import datetime
 import errno
@@ -1144,6 +1145,62 @@ def _provenance(sources, display, key, opts):
     return "\n".join(lines)
 
 
+#: each renderer command -> the package that provides it. None is on PyPI;
+#: all are public on GitHub under the same name.
+RENDERER_PACKAGES = {"viz2psy-viz": "viz2psy", "aud2psy": "aud2psy",
+                     "word2psy": "word2psy", "psytwill": "psytwill"}
+#: the packages that bring torch and their models' packages with them
+HEAVY_RENDERERS = ("viz2psy", "aud2psy", "word2psy")
+
+
+def _renderer(env, name):
+    """(command, note) for renderer *name*: from paths.stimfeat_env when that
+    has it, else from PATH. The packaged config names the lab's env, which
+    other machines lack; a tool installed in the user's own environment must
+    still be found. When neither has it, the bare name is returned and
+    missing_tool() says so."""
+    if env and (Path(env) / "bin" / name).exists():
+        return str(Path(env) / "bin" / name), None
+    found = shutil.which(name)
+    where = ("paths.stimfeat_env is not set in config" if not env else
+             f"paths.stimfeat_env ({env}) has no {name}")
+    return found or name, f"{where}; running {name} from PATH"
+
+
+def missing_tool(plan):
+    """The renderer this plan runs that this machine lacks, or None."""
+    if plan.renderer not in ("features", "movies"):
+        return None
+    return None if shutil.which(plan.command[0]) else Path(plan.command[0]).name
+
+
+def install_line(tool):
+    pkg = RENDERER_PACKAGES.get(tool, tool)
+    return f'pip install "{pkg} @ git+https://github.com/hulacon/{pkg}"'
+
+
+def missing_message(tools, count=None):
+    """What is missing and how to get it, for a set of renderer names."""
+    tools = sorted(set(tools))
+    pkgs = [RENDERER_PACKAGES.get(t, t) for t in tools]
+    named = ", ".join(t if RENDERER_PACKAGES.get(t, t) == t
+                      else f"{t} (from {RENDERER_PACKAGES[t]})" for t in tools)
+    if count is None:
+        head = f"{named} {'is' if len(tools) == 1 else 'are'} not installed here."
+    else:
+        head = (f"{count} dashboard{'s' if count != 1 else ''} here need "
+                f"{named}, which {'is' if len(tools) == 1 else 'are'} not "
+                "installed here; the tables still open as tables.")
+    heavy = [p for p in pkgs if p in HEAVY_RENDERERS]
+    return " ".join(
+        [head, "Not on PyPI; to build the dashboards, install from GitHub:"]
+        + [install_line(t) + ";" for t in tools]
+        + ([f"{' and '.join(heavy)} bring{'s' if len(heavy) == 1 else ''} "
+            "torch."] if heavy else [])
+        + ["Or set paths.stimfeat_env to an environment that has "
+           f"{'it' if len(tools) == 1 else 'them'}."])
+
+
 def _resolve_features(target, roots, opts):
     csv = target.maps[0]
     whole_set = len(target.maps) > 1            # image_set_target
@@ -1152,7 +1209,6 @@ def _resolve_features(target, roots, opts):
     out = out_dir / ((ALL_MODELS if whole_set else split_name(csv.name)[0])
                      + "_desc-viewer.html")
     env = roots.stimfeat_env
-    bindir = Path(env) / "bin" if env else None
     messages = []
     inputs_meta = meta.get("input") or {}
     paths = inputs_meta.get("paths") or []
@@ -1160,7 +1216,10 @@ def _resolve_features(target, roots, opts):
     subdir = csv.parent.name
 
     def exe(name):
-        return str(bindir / name) if bindir else name
+        command, note = _renderer(env, name)
+        if note:
+            messages.append(note)
+        return command
 
     if target.extractor == "viz2psy":
         cmd = [exe("viz2psy-viz"), "dashboard", *map(str, target.maps),
@@ -1186,9 +1245,6 @@ def _resolve_features(target, roots, opts):
                             "--audio to aud2psy viz browse yourself)")
     else:
         cmd = [exe("word2psy"), "viz", "browse", str(csv), "-o", str(out)]
-    if bindir is None:
-        messages.append("paths.stimfeat_env is not set in config; running "
-                        f"{cmd[0]} from PATH")
     title = f"{target.extractor} {ALL_MODELS if whole_set else csv.name}"
     inputs = ({p.name: p for p in target.maps} if whole_set
               else {"csv": csv, "sidecar": target.sidecar})
@@ -1214,20 +1270,16 @@ def _resolve_movies(target, roots, opts):
                 f"{films}); pass --films-dir DIR")
     # default where psytwill puts it: relative media links stay valid there
     out_dir = Path(opts.out_dir) if opts.out_dir else films / "viz" / "timeline"
-    env = roots.stimfeat_env
-    exe = str(Path(env) / "bin" / "psytwill") if env else "psytwill"
+    exe, note = _renderer(roots.stimfeat_env, "psytwill")
+    messages = [note] if note else []
     cmd = [exe, "viz", "movies", "--features-dir", str(features_dir),
            "--films-dir", str(films), "-o", str(out_dir)]
-    messages = []
     registry = roots.bids / "stimuli" / "stimulus_registry"
     if registry.is_dir():
         cmd += ["--registry", str(registry)]
     else:
         messages.append("no stimulus registry at "
                         f"{registry}; film titles fall back to slugs")
-    if env is None:
-        messages.append("paths.stimfeat_env is not set in config; running "
-                        "psytwill from PATH")
     title = f"psytwill movies timeline ({features_dir})"
     inputs = {t.name: t for t in target.maps}
     return Plan("movies", out_dir / "index.html", title, inputs, [], cmd,
@@ -1517,6 +1569,9 @@ def render(plan, force=False, progress=False):
     for out in _outputs(plan):
         detach(out)
     if plan.renderer in ("features", "movies"):
+        tool = missing_tool(plan)
+        if tool:
+            raise RenderError(missing_message([tool]))
         try:
             code, err = run_renderer(plan.command, progress)
         except OSError as exc:
@@ -2330,12 +2385,13 @@ def can_build(plan):
     if (Path(plan.command[0]).name == "aud2psy"
             and not _aud2psy_draws(plan.command[3])):
         return False
-    return shutil.which(plan.command[0]) is not None
+    return missing_tool(plan) is None
 
 
-def offered_plans(path, roots, opts):
+def offered_plans(path, roots, opts, lacking=None):
     """Plans for everything *path* can show, or [] when any part cannot be
-    placed, is too large for a page, or needs a tool that is not here."""
+    placed, is too large for a page, or needs a tool that is not here. A
+    Counter given as *lacking* counts, per missing tool, the views it cost."""
     opts = dataclasses.replace(opts, hash_inputs=False)
     try:
         targets = view_targets(path)
@@ -2344,8 +2400,11 @@ def offered_plans(path, roots, opts):
         plans = [resolve(t, roots, opts) for t in targets]
     except (Unplaceable, OSError, ValueError):
         return []
-    ok = all(ready_output(p) or can_build(p) for p in plans)
-    return plans if ok else []
+    blocked = [p for p in plans if not (ready_output(p) or can_build(p))]
+    if lacking is not None:
+        tools = {missing_tool(p) for p in blocked} - {None}
+        lacking.update(tools)
+    return [] if blocked else plans
 
 
 def folder_note(path, roots):
@@ -2480,21 +2539,22 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
     def table_url_for(self, path):
         return self._query_url(TABLE_PATH, path)
 
-    def view_url_for(self, path):
+    def view_url_for(self, path, lacking=None):
         """A link to one file's view, or "" when there is none to offer."""
         if not str(path).endswith(MAP_EXTS + SURF_EXTS + FEATURE_EXTS
                                   + (RESULT_SPEC_EXT,)):
             return ""
         plans = offered_plans(path, self.server.mmm_roots,
-                              self.server.mmm_opts)
+                              self.server.mmm_opts, lacking)
         return self.build_url_for(path) if plans else ""
 
-    def folder_views_for(self, path):
+    def folder_views_for(self, path, lacking=None):
         """[(label, URL)] for the folder as a whole: one view of all its
         maps, and the views already in its viz dir."""
         roots, out, linked = self.server.mmm_roots, [], set()
         plans = ([] if is_input(path, roots)
-                 else offered_plans(path, roots, self.server.mmm_opts))
+                 else offered_plans(path, roots, self.server.mmm_opts,
+                                    lacking))
         if plans:
             kind = plans[0].renderer
             n = sum(len(p.inputs.get("maps") or ()) for p in plans)
@@ -2519,10 +2579,17 @@ class _BrowseHandler(SimpleHTTPRequestHandler):
         return out
 
     def site(self):
+        """One per page: *lacking* counts the views this page could not
+        offer for want of a tool, and the page says so."""
+        lacking = collections.Counter()
         return folderpage.Site(
             self.server.mmm_root, self.server.mmm_roots, self.url_for,
-            self.table_url_for, self.view_url_for, self.folder_views_for,
-            self.server.mmm_totals)
+            self.table_url_for,
+            lambda p: self.view_url_for(p, lacking),
+            lambda p: self.folder_views_for(p, lacking),
+            self.server.mmm_totals,
+            lambda: (missing_message(lacking, sum(lacking.values()))
+                     if lacking else ""))
 
     def translate_path(self, path):
         full, _ = self.safe_path(urllib.parse.urlsplit(path).path)
@@ -3547,7 +3614,8 @@ def stimfeat_main(argv):
     ap.add_argument("--deriv-root", help="override config derivatives root")
     args = ap.parse_args(argv)
 
-    roots = load_roots(args.deriv_root)
+    # run inside a shared copy, it reads that copy, as a path argument does
+    roots = roots_for(Path.cwd(), args.deriv_root)
     tree = roots.deriv / args.tree
     opts = Opts(force=args.force)
     try:

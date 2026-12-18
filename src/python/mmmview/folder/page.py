@@ -60,6 +60,7 @@ class Site:
     view: Callable = lambda p: ""       # an interactive view of one file
     folder_views: Callable = lambda p: []    # [(label, URL)] for the folder as a whole
     totals: object = None               # Totals
+    lacking: Callable = lambda: ""      # after the page is drawn: views it could not offer, and why
 
     def rel(self, p):
         r = os.path.relpath(p, self.root)
@@ -747,6 +748,9 @@ def folder_page(p, site, signature=""):
     code = snippet(p, files, site)
     body += [sec("Load it in Python", f"<pre><code>{E(code)}</code></pre>" if code else ""),
              readme(files), listing(files, site)]
+    lacking = site.lacking()             # known once every link above is drawn
+    if lacking:
+        body.insert(1, f'<p class="note lacking">{E(lacking)}</p>')
     title = meta.get("Name") if r == "." and meta.get("Name") else p.name
     head = (f'<header><nav aria-label="Folder path">{crumbs(p, site)}</nav><h1>{E(title)}</h1>'
             + (f'<p class="lead">{E(text)}</p>' if text else "")
