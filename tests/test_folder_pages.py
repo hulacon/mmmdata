@@ -618,3 +618,47 @@ def test_without_a_terminal_the_list_is_written_outside_raw_data(command, tree, 
     code, live = command(tree / "sub-01", tty=False)
     assert code == 0 and not live and snapshot(tree / "sub-01") == before
     assert list(cache.rglob("browse.html"))
+
+
+# ------------------------------------------------------------ what a copy user sees
+
+def test_hidden_tables_stay_out_of_the_tables_section(tree, roots):
+    d = tree / "feat"
+    shown = touch(d / "words.csv", "a,b\n1,2\n")
+    hidden = touch(d / ".words_input.csv", "a,b\n1,2\n")
+    html = page.tables([hidden, shown], page.Site(tree, roots, str, str))
+    assert "words.csv" in html and ".words_input.csv" not in html
+
+
+def test_no_path_opens_the_copy_you_are_in(tree, monkeypatch, tmp_path):
+    lab = Roots(deriv=tmp_path / "lab" / "derivatives", bids=tmp_path / "lab")
+    monkeypatch.setattr(mmmview, "load_roots", lambda *_: lab)
+    touch(tree / ".mmmdata-share")
+    monkeypatch.chdir(tree / "sub-01")
+    assert mmmview.default_root() == tree
+
+
+def test_no_path_opens_the_configured_dataset(tree, roots, monkeypatch, tmp_path):
+    monkeypatch.setattr(mmmview, "load_roots", lambda *_: roots)
+    monkeypatch.chdir(tmp_path)
+    assert mmmview.default_root() == tree
+
+
+def test_no_path_and_no_dataset_says_how_to_name_one(monkeypatch, tmp_path, capsys):
+    away = Roots(deriv=tmp_path / "lab" / "derivatives", bids=tmp_path / "lab")
+    monkeypatch.setattr(mmmview, "load_roots", lambda *_: away)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(mmmview.NoDataset, match="not on this machine"):
+        mmmview.default_root()
+    assert mmmview.serve_main(["--port", "0", "--no-open"]) == mmmview.EXIT_UNPLACEABLE
+    assert "mmmview /path/to/mmmdata-share" in capsys.readouterr().err
+
+
+def test_a_shipped_timeline_is_not_said_to_be_building(tmp_path, capsys):
+    shipped = touch(tmp_path / "copy" / "viz" / "index.html", "<html>")
+    plan = mmmview.Plan(renderer="movies", out=tmp_path / "cache" / "index.html",
+                        title="films", inputs={"table": str(shipped)}, shipped=shipped)
+    assert mmmview._render_and_open([plan], Opts(), True) == 0
+    out = capsys.readouterr().out
+    assert "building" not in out and f"current {shipped}" in out
+    assert "artifact cap" not in out

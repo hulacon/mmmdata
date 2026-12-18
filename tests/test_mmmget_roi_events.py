@@ -28,6 +28,13 @@ class TestSchaefer:
         with pytest.raises(LookupError, match="no parcel"):
             mmmget.roi("01", "schaefer100-7:LH_Nope_9")
 
+    def test_no_atlas_folder_says_so(self, tmp_path, monkeypatch):
+        # a copy of the shared dataset may hold no derivatives/atlases
+        import shutil
+        shutil.rmtree(tmp_path / "bids" / "derivatives" / "atlases")
+        with pytest.raises(mmmget.SourceNotConfigured, match="no atlas folder"):
+            mmmget.roi("01", "schaefer100-7:LH_Vis_1")
+
     def test_bad_names(self):
         with pytest.raises(ValueError, match="<atlas>:<region>"):
             mmmget.roi("01", "LH_Vis_1")

@@ -494,7 +494,8 @@ def settings(files):
 
 def tables(files, site, most=6):
     groups = {}
-    found = [f for f in files if has(f.name, (".tsv", ".csv"))]
+    # hidden files (a tool's working copy) stay in the file list only
+    found = [f for f in files if has(f.name, (".tsv", ".csv")) and not f.name.startswith(".")]
     for f in found[:MANY]:               # each is opened for its header
         ents, sx, _ = split(f.name)
         try:

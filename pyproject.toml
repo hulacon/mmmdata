@@ -19,6 +19,7 @@ build-backend = "setuptools.build_meta"
 name = "mmmdata"
 description = "Get and view the Multi-Modal Memory Dataset (MMMData): mmmget and mmmview"
 readme = "PYPI.md"
+license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dynamic = ["version"]
