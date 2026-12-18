@@ -9,7 +9,8 @@ has_children: true
 Two tools for working with a copy of the dataset:
 
 - [mmmget](code/mmmget): a Python package that loads analysis inputs (runs,
-  confounds, stimulus features, single-trial betas, regions of interest).
+  confounds, stimulus features, single-trial betas, regions of interest)
+  ([guide](mmmget-guide)).
 - [mmmview](code/tools_mmmview): a command that opens the dataset in your
   browser ([guide](mmmview-guide)). `mmmview` with no path, or with a folder, opens a page about the
   folder: what it holds, which files exist for each run, tables with their

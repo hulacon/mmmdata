@@ -20,7 +20,7 @@ SITE_CODE = {"mmmget", "mmmview"}
 
 # Hand-written pages, relative to docs/.
 SITE_PAGES = {"index.md", "doc/dataset-description.md", "doc/tools.md",
-              "doc/mmmview-guide.md"}
+              "doc/mmmview-guide.md", "doc/mmmget-guide.md"}
 
 # Not built: excluded in _config.yml.
 EXCLUDED = ("repo/", "github/", "README.md", "vendor/", ".bundle/")
