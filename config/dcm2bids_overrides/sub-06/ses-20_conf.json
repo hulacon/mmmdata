@@ -7,7 +7,8 @@
       "custom_entities": "task-NATencoding_run-01",
       "criteria": {
         "ProtocolName": "free_recall_encoding_run1",
-        "SeriesDescription": "free_recall_encoding_run1"
+        "SeriesDescription": "free_recall_encoding_run1",
+        "SeriesNumber": "8"
       },
       "sidecar_changes": {
         "TaskName": "NATencoding",
@@ -20,7 +21,8 @@
       "suffix": "sbref",
       "custom_entities": "task-NATencoding_run-01",
       "criteria": {
-        "SeriesDescription": "free_recall_encoding_run1_SBRef"
+        "SeriesDescription": "free_recall_encoding_run1_SBRef",
+        "SeriesNumber": "7"
       },
       "sidecar_changes": {
         "TaskName": "NATencoding",
@@ -34,7 +36,8 @@
       "custom_entities": "task-NATencoding_run-02",
       "criteria": {
         "ProtocolName": "free_recall_encoding_run2",
-        "SeriesDescription": "free_recall_encoding_run2"
+        "SeriesDescription": "free_recall_encoding_run2",
+        "SeriesNumber": "11"
       },
       "sidecar_changes": {
         "TaskName": "NATencoding",
@@ -47,7 +50,8 @@
       "suffix": "sbref",
       "custom_entities": "task-NATencoding_run-02",
       "criteria": {
-        "SeriesDescription": "free_recall_encoding_run2_SBRef"
+        "SeriesDescription": "free_recall_encoding_run2_SBRef",
+        "SeriesNumber": "10"
       },
       "sidecar_changes": {
         "TaskName": "NATencoding",
@@ -115,7 +119,8 @@
       "custom_entities": "task-NATretrieval",
       "criteria": {
         "ProtocolName": "free_recall_retrieval_run1",
-        "SeriesDescription": "free_recall_retrieval_run1"
+        "SeriesDescription": "free_recall_retrieval_run1",
+        "SeriesNumber": "31"
       },
       "sidecar_changes": {
         "TaskName": "NATretrieval",
@@ -128,7 +133,8 @@
       "suffix": "sbref",
       "custom_entities": "task-NATretrieval",
       "criteria": {
-        "SeriesDescription": "free_recall_retrieval_run1_SBRef"
+        "SeriesDescription": "free_recall_retrieval_run1_SBRef",
+        "SeriesNumber": "30"
       },
       "sidecar_changes": {
         "TaskName": "NATretrieval",

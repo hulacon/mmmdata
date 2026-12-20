@@ -160,6 +160,96 @@ runs = 2
 has_sbref = true
 
 # =============================================================================
+# ses-19 to ses-28: Naturalistic — BOLD runs pinned to their series numbers
+# =============================================================================
+# Every NAT encoding and retrieval run in these sessions was stopped by hand at
+# the scanner, so each series ends in a partial volume. dcm2niix writes that
+# volume as a separate 10xx series (the run's series number + 1000), and that
+# series has the same ProtocolName and SeriesDescription as the run. sub-06's
+# DICOM export has no MultibandAccelerationFactor, which used to keep the 10xx
+# series out by accident for sub-03/04/05. Without these pins, dcm2bids took the
+# fragment as run-02, and the real run 2 was never written. A pin on series
+# number "8" does not match "1008". The numbers are load-bearing: they are read
+# from the mmmsourcedata series folder names, so a generic form will not do.
+# A section that holds only run_series keeps the default task list.
+# (Ben, 2026-12-20; preprocessing-v2 meeting 2026-12-18, 10:53 to 11:24.)
+
+[ses-19]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-19.run_series.NATencoding.1]
+bold = 8
+sbref = 7
+
+[ses-19.run_series.NATencoding.2]
+bold = 12
+sbref = 11
+
+[ses-19.run_series.NATretrieval.1]
+bold = 28
+sbref = 27
+
+[ses-20]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-20.run_series.NATencoding.1]
+bold = 8
+sbref = 7
+
+[ses-20.run_series.NATencoding.2]
+bold = 11
+sbref = 10
+
+[ses-20.run_series.NATretrieval.1]
+bold = 31
+sbref = 30
+
+[ses-21]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-21.run_series.NATencoding.1]
+bold = 10
+sbref = 9
+
+[ses-21.run_series.NATencoding.2]
+bold = 14
+sbref = 13
+
+[ses-21.run_series.NATretrieval.1]
+bold = 30
+sbref = 29
+
+[ses-22]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-22.run_series.NATencoding.1]
+bold = 8
+sbref = 7
+
+[ses-22.run_series.NATencoding.2]
+bold = 11
+sbref = 10
+
+[ses-22.run_series.NATretrieval.1]
+bold = 22
+sbref = 21
+
+[ses-23]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-23.run_series.NATencoding.1]
+bold = 8
+sbref = 7
+
+[ses-23.run_series.NATencoding.2]
+bold = 11
+sbref = 10
+
+[ses-23.run_series.NATretrieval.1]
+bold = 23
+sbref = 22
+
+# =============================================================================
 # ses-24: Naturalistic — retrieval acquired as two scans under one name
 # =============================================================================
 # The recall program stopped after the fifth film and was restarted for the rest
@@ -205,12 +295,79 @@ sbref = 29
 bold = 34
 sbref = 33
 
+# NAT encoding pins: see the ses-19 to ses-28 note above.
+[ses-24.run_series.NATencoding.1]
+bold = 10
+sbref = 9
+
+[ses-24.run_series.NATencoding.2]
+bold = 14
+sbref = 13
+
+[ses-25]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-25.run_series.NATencoding.1]
+bold = 9
+sbref = 8
+
+[ses-25.run_series.NATencoding.2]
+bold = 13
+sbref = 12
+
+[ses-25.run_series.NATretrieval.1]
+bold = 29
+sbref = 28
+
+[ses-26]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-26.run_series.NATencoding.1]
+bold = 10
+sbref = 9
+
+[ses-26.run_series.NATencoding.2]
+bold = 14
+sbref = 13
+
+[ses-26.run_series.NATretrieval.1]
+bold = 30
+sbref = 29
+
+[ses-27]
+note = "NAT runs stopped by hand: BOLD pinned by series number"
+
+[ses-27.run_series.NATencoding.1]
+bold = 10
+sbref = 9
+
+[ses-27.run_series.NATencoding.2]
+bold = 14
+sbref = 13
+
+[ses-27.run_series.NATretrieval.1]
+bold = 30
+sbref = 29
+
 # =============================================================================
 # ses-28: Naturalistic — has anatomical scans (T1w + all 4 DWI directions)
 # =============================================================================
 [ses-28]
 note = "Anatomical session (T1w + DWI AP/PA/RL/LR)"
 add_anat = ["T1w_MPR", "dwi_AP", "dwi_PA", "dwi_RL", "dwi_LR"]
+
+# NAT pins: see the ses-19 to ses-28 note above.
+[ses-28.run_series.NATencoding.1]
+bold = 8
+sbref = 7
+
+[ses-28.run_series.NATencoding.2]
+bold = 12
+sbref = 11
+
+[ses-28.run_series.NATretrieval.1]
+bold = 28
+sbref = 27
 
 # =============================================================================
 # ses-30: Final — resting, fixation, FINretrieval
