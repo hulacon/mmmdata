@@ -29,6 +29,14 @@ convert_xfm are FSL on PATH; pydeface is a Python dependency of this venv.
 `--raw-only` is the CONVERTER GUARD for subjects that have no fMRIPrep yet:
 raw T1w runs get pydeface directly, same-session T2w get the flirt carry, and
 the brain-mask invariance check is deferred to `verify` once fMRIPrep exists.
+The converter guards (`after_conversion.sbatch`, `dcm2bids.sbatch`) always
+pass it: they deface newly converted raw anatomy.
+
+ONLY PENDING LEGS ARE COMPUTED. A target whose sha256 equals its recorded
+`sha_after` is done; a leg is computed only if one of its targets is not. A
+done leg's kept mask and provenance record are never replaced. A pending leg
+that depends on a done one (a carried leg on the T1w face, a T2w on its
+anchor run) reads the done leg's kept mask instead of recomputing it.
 
 INVARIANTS, checked before any byte is written and again after
 --------------------------------------------------------------
@@ -611,7 +619,31 @@ class LegMasks:
     info: dict = field(default_factory=dict)
 
 
-def compute_masks(lay: SubjectLayout, roots: Roots, legs: Legs, raw_only: bool, log=print) -> dict[str, LegMasks]:
+def kept_leg(prov: dict, key: str) -> LegMasks:
+    """A leg's masks as an earlier run kept them (`masks/` beside the provenance).
+
+    Used for a leg that a pending leg depends on (the T1w face for every carried
+    leg, a T2w's anchor T1w run) but that has nothing left to deface itself.
+    Recomputing such a leg would give a mask that differs from the one its
+    targets were defaced with (pydeface is a registration), so the kept one is
+    read instead."""
+    entry = (prov or {}).get("legs", {}).get(key)
+    if not entry or not entry.get("facemask") or not Path(entry["facemask"]).exists():
+        raise RuntimeError(f"leg {key} is needed by a pending leg but has no kept mask in the provenance "
+                           f"— nothing written")
+    brain = entry.get("brainmask")
+    return LegMasks(Path(entry["facemask"]), Path(brain) if brain else None, entry.get("direction_r"))
+
+
+def compute_masks(lay: SubjectLayout, roots: Roots, legs: Legs, raw_only: bool, log=print,
+                  needed: set[str] | None = None, prov: dict | None = None) -> dict[str, LegMasks]:
+    """Masks for the legs in `needed` (every leg when None).
+
+    A leg outside `needed` is never recomputed. When a needed leg depends on
+    one, its kept mask is read (`kept_leg`)."""
+    def want(key: str) -> bool:
+        return needed is None or key in needed
+
     masks: dict[str, LegMasks] = {}
     session_t1w: dict[str, Path] = {}          # ses-YY -> raw T1w run used as the T2w anchor
     for t in lay.raw_t1w:
@@ -621,32 +653,45 @@ def compute_masks(lay: SubjectLayout, roots: Roots, legs: Legs, raw_only: bool, 
     if raw_only:
         for t in lay.raw_t1w:
             key = f"raw:{raw_t1w_key(t)}"
+            if not want(key):
+                continue
             log(f"[{key}] pydeface directly (no fMRIPrep yet; brain invariance deferred to verify)")
             masks[key] = LegMasks(legs.pydeface_mask(t, key.replace(":", "_")), None)
     else:
-        log("[T1w] pydeface on the fMRIPrep T1w")
-        face_t1w = legs.pydeface_mask(lay.fp_t1w, "T1w")
-        masks["T1w"] = LegMasks(face_t1w, lay.fp_brain, 1.0)
+        carried = {"MNI", "fsnative"} | {f"raw:{raw_t1w_key(t)}" for t in lay.raw_t1w
+                                         if raw_t1w_key(t) not in lay.raw_direct}
+        face_t1w = None
+        if want("T1w"):
+            log("[T1w] pydeface on the fMRIPrep T1w")
+            face_t1w = legs.pydeface_mask(lay.fp_t1w, "T1w")
+            masks["T1w"] = LegMasks(face_t1w, lay.fp_brain, 1.0)
+        elif any(want(k) for k in carried):
+            log("[T1w] nothing pending on this leg: carrying its kept face mask")
+            face_t1w = kept_leg(prov, "T1w").face
 
-        log("[MNI] carry via T1w->MNI h5")
-        f, b, t1 = legs.carry_ants(face_t1w, lay.fp_brain, lay.fp_t1w, lay.fp_mni_t1w,
-                                   [str(lay.xfm_t1w_to_mni)], "MNI")
-        r = masked_corr(np.asanyarray(nib.load(t1).dataobj).squeeze(),
-                        np.asanyarray(nib.load(lay.fp_mni_t1w).dataobj).squeeze(), load_bool(lay.fp_mni_brain))
-        masks["MNI"] = LegMasks(f, lay.fp_mni_brain, r, {"carried_brain_vs_fmriprep_brain_dice": dice(load_bool(b), load_bool(lay.fp_mni_brain))})
+        if want("MNI"):
+            log("[MNI] carry via T1w->MNI h5")
+            f, b, t1 = legs.carry_ants(face_t1w, lay.fp_brain, lay.fp_t1w, lay.fp_mni_t1w,
+                                       [str(lay.xfm_t1w_to_mni)], "MNI")
+            r = masked_corr(np.asanyarray(nib.load(t1).dataobj).squeeze(),
+                            np.asanyarray(nib.load(lay.fp_mni_t1w).dataobj).squeeze(), load_bool(lay.fp_mni_brain))
+            masks["MNI"] = LegMasks(f, lay.fp_mni_brain, r, {"carried_brain_vs_fmriprep_brain_dice": dice(load_bool(b), load_bool(lay.fp_mni_brain))})
 
-        log("[fsnative] carry via T1w->fsnative ITK affine")
-        orig = lay.fs_mri / "orig.mgz"
-        ref = as_nifti(orig, legs.work / "leg_fsnative" / "orig_ref.nii.gz")
-        f, b, t1 = legs.carry_ants(face_t1w, lay.fp_brain, lay.fp_t1w, ref, [str(lay.xfm_t1w_to_fsnative)], "fsnative")
-        fs_brain = save_mask(np.asanyarray(nib.load(lay.fs_mri / "brainmask.mgz").dataobj).squeeze() > 0,
-                             nib.load(ref), legs.work / "leg_fsnative" / "fs_brainmask.nii.gz")
-        r = masked_corr(np.asanyarray(nib.load(t1).dataobj).squeeze(),
-                        np.asanyarray(nib.load(orig).dataobj).squeeze(), load_bool(fs_brain))
-        masks["fsnative"] = LegMasks(f, fs_brain, r, {"carried_brain_vs_freesurfer_brainmask_dice": dice(load_bool(b), load_bool(fs_brain))})
+        if want("fsnative"):
+            log("[fsnative] carry via T1w->fsnative ITK affine")
+            orig = lay.fs_mri / "orig.mgz"
+            ref = as_nifti(orig, legs.work / "leg_fsnative" / "orig_ref.nii.gz")
+            f, b, t1 = legs.carry_ants(face_t1w, lay.fp_brain, lay.fp_t1w, ref, [str(lay.xfm_t1w_to_fsnative)], "fsnative")
+            fs_brain = save_mask(np.asanyarray(nib.load(lay.fs_mri / "brainmask.mgz").dataobj).squeeze() > 0,
+                                 nib.load(ref), legs.work / "leg_fsnative" / "fs_brainmask.nii.gz")
+            r = masked_corr(np.asanyarray(nib.load(t1).dataobj).squeeze(),
+                            np.asanyarray(nib.load(orig).dataobj).squeeze(), load_bool(fs_brain))
+            masks["fsnative"] = LegMasks(f, fs_brain, r, {"carried_brain_vs_freesurfer_brainmask_dice": dice(load_bool(b), load_bool(fs_brain))})
 
         for t in lay.raw_t1w:
             key = f"raw:{raw_t1w_key(t)}"
+            if not want(key):
+                continue
             if raw_t1w_key(t) in lay.raw_direct:
                 log(f"[{key}] no fMRIPrep transform for this run: pydeface directly, brain invariance DEFERRED")
                 masks[key] = LegMasks(legs.pydeface_mask(t, key.replace(":", "_")), None)
@@ -660,11 +705,14 @@ def compute_masks(lay: SubjectLayout, roots: Roots, legs: Legs, raw_only: bool, 
 
     for t in lay.raw_t2w:
         key = f"sess:{t.name}"
+        if not want(key):
+            continue
         ses = t.name.split("_")[1]
         anchor = session_t1w.get(ses)
         if anchor is None:
             raise RuntimeError(f"{t.name}: no T1w in the same session to anchor the T2w registration")
-        src = masks[f"raw:{raw_t1w_key(anchor)}"]
+        akey = f"raw:{raw_t1w_key(anchor)}"
+        src = masks[akey] if akey in masks else kept_leg(prov, akey)
         log(f"[{key}] flirt to {anchor.name}, masks carried back")
         brain_src = src.brain
         if brain_src is None:      # raw-only: no brain mask to carry; carry the face mask twice
@@ -783,6 +831,40 @@ def backup(original: Path, mirror: Path, sha: str, dry_run: bool, log=print) -> 
     log(f"  copied -> {mirror}")
 
 
+def plan_targets(lay: SubjectLayout, prov: dict) -> tuple[list[tuple[Target, str]], list[Target]]:
+    """Split the targets into pending (to deface, with their current sha256)
+    and done (current sha256 = the recorded `sha_after`). A target matching
+    neither recorded sha is an error, raised before any mask is computed."""
+    pending: list[tuple[Target, str]] = []
+    done: list[Target] = []
+    for t in lay.targets:
+        sha_now = sha256(t.path)
+        rec = prov["files"].get(str(t.path))
+        if rec and rec.get("sha_after") == sha_now:
+            done.append(t)
+            continue
+        if rec and rec.get("sha_before") not in (None, sha_now):
+            raise RuntimeError(f"{t.path}: sha256 matches neither the recorded original nor the defaced file")
+        pending.append((t, sha_now))
+    return pending, done
+
+
+def keep_mask(src: Path, kept: Path, key: str, prov: dict, pending_paths: set[str]) -> None:
+    """Copy a computed mask into `masks/`, content only.
+
+    `copyfile`, not `copy2`: a kept mask may belong to another operator, and
+    `copy2`'s `copystat` cannot set times on a file you do not own. On
+    2026-12-18 that wrote the content and then failed, halfway. An existing
+    kept mask that differs is replaced only if no target already defaced with
+    this leg still depends on it."""
+    if kept.exists() and sha256(kept) != sha256(src):
+        used = sorted(f for f, rec in prov["files"].items() if rec.get("leg") == key and f not in pending_paths)
+        if used:
+            raise RuntimeError(f"refusing to replace the kept mask {kept}: leg {key} already defaced {used[0]} "
+                               f"with it — nothing written")
+    shutil.copyfile(src, kept)
+
+
 def cmd_run(args) -> int:
     roots = load_roots()
     subject = args.subject
@@ -792,7 +874,8 @@ def cmd_run(args) -> int:
     prov_path = roots.provenance_path(subject)
     prov = load_provenance(prov_path)
     prov["subject"] = f"sub-{subject}"
-    prov["raw_only"] = bool(args.raw_only)
+    # The subject-level flag records the first run's mode; each leg records its own.
+    prov.setdefault("raw_only", bool(args.raw_only))
 
     log(f"== sub-{subject}: discovering targets")
     lay = discover(roots, subject, raw_only=args.raw_only)
@@ -800,24 +883,21 @@ def cmd_run(args) -> int:
         log(f"  {t.kind:12s} {t.leg:40s} {t.path}")
     log(f"  {len(lay.targets)} targets")
 
+    # Only legs with a target left to deface are computed. Recomputing a leg
+    # whose targets are already defaced would replace its kept mask, and its
+    # provenance record, with a mask those files were never defaced with.
+    pending, done = plan_targets(lay, prov)
+    needed = {t.leg for t, _ in pending}
+    log(f"  {len(done)} already defaced, {len(pending)} pending; legs to compute: {sorted(needed) or 'none'}")
+    if not pending:
+        log(f"== done: nothing to deface, {len(done)} already done, {len(lay.targets)} targets")
+        return 0
+
     log(f"== computing masks (work dir {work})")
     legs = Legs(roots, work, log)
-    masks = compute_masks(lay, roots, legs, args.raw_only, log)
+    masks = compute_masks(lay, roots, legs, args.raw_only, log, needed=needed, prov=prov)
 
-    # keep the masks beside the provenance, record the leg diagnostics
-    mask_dir = ddir / "masks"
-    mask_dir.mkdir(parents=True, exist_ok=True)
     for key, m in masks.items():
-        safe = key.replace(":", "_").replace(".nii.gz", "")
-        kept = mask_dir / f"{safe}_facemask.nii.gz"
-        shutil.copy2(m.face, kept)
-        entry = {"facemask": str(kept), "brainmask": str(m.brain) if m.brain else None,
-                 "direction_r": m.direction_r, **m.info}
-        if m.brain is not None:
-            kept_b = mask_dir / f"{safe}_brainmask.nii.gz"
-            shutil.copy2(m.brain, kept_b)
-            entry["brainmask"] = str(kept_b)
-        prov["legs"][key] = entry
         if m.direction_r is not None and not key.startswith("sess:") and not (m.direction_r >= DIRECTION_R_MIN):
             raise RuntimeError(f"leg {key}: direction check r={m.direction_r:.3f} < {DIRECTION_R_MIN}; "
                                f"the transform is inverted or wrong — nothing written")
@@ -838,23 +918,34 @@ def cmd_run(args) -> int:
         else:
             log(f"  {key}: face voxels {face_arr[key].mean():.1%} of grid, brain invariance DEFERRED (no brain mask)")
 
+    # keep the masks beside the provenance, record the leg diagnostics
+    # (after every check above, so a refused run leaves the kept masks alone)
+    mask_dir = ddir / "masks"
+    mask_dir.mkdir(parents=True, exist_ok=True)
+    pending_paths = {str(t.path) for t, _ in pending}
+    for key, m in masks.items():
+        safe = key.replace(":", "_").replace(".nii.gz", "")
+        kept = mask_dir / f"{safe}_facemask.nii.gz"
+        keep_mask(m.face, kept, key, prov, pending_paths)
+        entry = {"facemask": str(kept), "brainmask": str(m.brain) if m.brain else None,
+                 "direction_r": m.direction_r, "raw_only": bool(args.raw_only), "computed_at": now(), **m.info}
+        if m.brain is not None:
+            kept_b = mask_dir / f"{safe}_brainmask.nii.gz"
+            keep_mask(m.brain, kept_b, key, prov, pending_paths)
+            entry["brainmask"] = str(kept_b)
+        prov["legs"][key] = entry
+
     log("== targets")
     qc_dir = ddir / "qc"
-    n_done = n_skip = 0
-    for t in lay.targets:
+    n_done, n_skip = 0, len(done)
+    for t in done:
+        log(f"  already defaced: {t.path}")
+    for t, sha_now in pending:
         face = face_arr[t.leg]
         brain = brain_arr[t.leg]
         img = nib.load(t.path)
         if tuple(img.shape[:3]) != face.shape:
             raise RuntimeError(f"{t.path}: grid {img.shape[:3]} vs mask {face.shape} for leg {t.leg}")
-        sha_now = sha256(t.path)
-        rec = prov["files"].get(str(t.path))
-        if rec and rec.get("sha_after") == sha_now:
-            log(f"  already defaced: {t.path}")
-            n_skip += 1
-            continue
-        if rec and rec.get("sha_before") not in (None, sha_now):
-            raise RuntimeError(f"{t.path}: sha256 matches neither the recorded original nor the defaced file")
         mirror = roots.mirror(t.path)
         log(f"- {t.path}")
         backup(t.path, mirror, sha_now, args.dry_run, log)

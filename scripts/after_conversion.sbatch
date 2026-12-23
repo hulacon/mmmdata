@@ -19,8 +19,8 @@
 # contracts. Run this after duckbrain's `converted` stage, and before MRIQC
 # on anatomy (MRIQC must see defaced images).
 #
-#   1. Deface: any raw anat in the subject's tree (idempotent; --raw-only
-#      when the subject has no fMRIPrep yet), then audit the whole tree.
+#   1. Deface: any raw anat in the subject's tree not yet defaced (idempotent;
+#      always --raw-only), then audit the whole tree.
 #   2. Physio triage: re-parse every PhysioLog in mmmsourcedata.
 #   3. Inventory: regenerate file_inventory.csv. Physio rows pair with a
 #      converted BOLD, which is why this follows conversion, not precedes it.
@@ -88,8 +88,14 @@ for SES in ${SES_LIST}; do
     ANAT_COUNT=$((ANAT_COUNT + N))
 done
 if [ "${ANAT_COUNT}" -gt 0 ]; then
-    DEFACE_FLAGS=""
-    [ -d "${OUTPUT_DIR}/fmriprep/${SUBJECT}" ] || DEFACE_FLAGS="--raw-only"
+    # Always --raw-only: this guard defaces newly converted raw anatomy, and
+    # only legs with a target left to deface are computed, so a raw T1w in
+    # a new session gets pydeface directly in either mode. Full mode is for
+    # derivatives built on faced input, which is not this guard's job (and
+    # since D11 v2 reads defaced input). It used to key on
+    # derivatives/fmriprep/<sub>, which stopped meaning "has v1 fMRIPrep"
+    # when v1 moved to fmriprep_v1 (2026-12-17).
+    DEFACE_FLAGS="--raw-only"
     echo "${ANAT_COUNT} anat NIfTIs in these sessions; deface_anat.py run ${DEFACE_FLAGS}"
     module load fsl/6.0.7.9 2>/dev/null || true
     export FSLOUTPUTTYPE=NIFTI_GZ
