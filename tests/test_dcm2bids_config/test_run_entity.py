@@ -289,3 +289,58 @@ sbref = 15
                          _overrides(tmp_path, MOTOR_TWO_RUNS))
         assert r["status"] == "written"
         assert any("duplicate-series check skipped" in w for w in r["warnings"])
+
+
+# ---------------------------------------------------------------------------
+# run_entity override: a single run that keeps its run-NN
+# ---------------------------------------------------------------------------
+
+class TestRunEntityOverride:
+    """An aborted session holding only encoding run 1 names it like run 1 of
+    every other session, and like its events, which the inventory numbers."""
+
+    def _encoding_only(self):
+        return _session(TaskDef("TBencoding", "cued_recall_encoding_run{n}", "encoding", has_sbref=True))
+
+    def test_single_run_keeps_no_entity_by_default(self):
+        config = build_config("sub-00", "ses-31", self._encoding_only())
+        assert {d["custom_entities"] for d in config["descriptions"]} == {"task-TBencoding"}
+
+    def test_listed_label_keeps_run_01(self):
+        config = build_config("sub-00", "ses-31", self._encoding_only(), run_entity=("TBencoding",))
+        assert {d["custom_entities"] for d in config["descriptions"]} == {"task-TBencoding_run-01"}
+
+    def test_unknown_label_is_refused(self):
+        with pytest.raises(ValueError, match="run_entity names task labels"):
+            build_config("sub-00", "ses-31", self._encoding_only(), run_entity=("TBencodnig",))
+
+
+def _aborted_session_overrides(tmp_path, session_type=True):
+    ovr = tmp_path / "ovr"
+    (ovr / "sub-00").mkdir(parents=True)
+    (ovr / "sub-00" / "overrides.toml").write_text(
+        "[ses-31]\n"
+        + ('session_type = "tb_middle"\n' if session_type else "")
+        + 'fmap_strategy = "series_number"\nfmap_groups = ["encoding"]\nrun_entity = ["TBencoding"]\n'
+        '[[ses-31.tasks]]\ntask_label = "TBencoding"\nprotocol_base = "cued_recall_encoding_run{n}"\n'
+        'fmap_group = "encoding"\nruns = 1\nhas_sbref = true\n'
+        '[ses-31.run_descriptions.TBencoding]\n1 = "cued_recall_encoding_run1_RR"\n'
+        '[ses-31.fmap_series.encoding]\nap = 28\npa = 29\n'
+    )
+    return ovr
+
+
+def test_session_outside_schedule_generates_from_its_declared_type(tmp_path):
+    r = generate_one("sub-00", "ses-31", tmp_path / "src", _aborted_session_overrides(tmp_path))
+    assert r["status"] == "written"
+    func = [d for d in r["config"]["descriptions"] if d["datatype"] == "func"]
+    assert {d["custom_entities"] for d in func} == {"task-TBencoding_run-01"}
+    assert {d["criteria"]["SeriesDescription"] for d in func} == {
+        "cued_recall_encoding_run1_RR", "cued_recall_encoding_run1_RR_SBRef"}
+    fmaps = [d for d in r["config"]["descriptions"] if d["datatype"] == "fmap"]
+    assert sorted(d["criteria"]["SeriesNumber"] for d in fmaps) == ["28", "29"]
+
+
+def test_session_outside_schedule_without_a_type_is_still_skipped(tmp_path):
+    r = generate_one("sub-00", "ses-31", tmp_path / "src", _aborted_session_overrides(tmp_path, session_type=False))
+    assert r["status"] == "skipped"

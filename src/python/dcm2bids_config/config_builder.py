@@ -236,6 +236,7 @@ def build_config(
     run_series: dict[str, dict[int, dict[str, int]]] | None = None,
     run_descriptions: dict[str, dict[int, str]] | None = None,
     fmap_desc_map: dict[str, str] | None = None,
+    run_entity: tuple[str, ...] | None = None,
 ) -> dict:
     """Build a complete dcm2bids config dict.
 
@@ -269,6 +270,12 @@ def build_config(
         ``<description>_SBRef``).  Example::
 
             {"TBretrieval": {1: "cued_recall_retrieval_run1_RR"}}
+    run_entity : tuple of str, optional
+        Task labels that keep a ``run-NN`` entity even with one run in the
+        session, so the file is named like the same run in every other
+        session (and like its events, which the inventory always numbers).
+        Example: ``("TBencoding",)`` for an aborted session holding only
+        encoding run 1.
 
     Returns
     -------
@@ -289,10 +296,15 @@ def build_config(
 
     # --- Functional tasks ---
     # A label with more than one run in the session names each run itself;
-    # a label with one run keeps no run entity, as dcm2bids would give it.
+    # a label with one run keeps no run entity, as dcm2bids would give it,
+    # unless the overrides list it in ``run_entity``.
     runs_by_label = _runs_by_label(session_def.tasks)
+    keep_run = set(run_entity or ())
+    unknown = keep_run - set(runs_by_label)
+    if unknown:
+        raise ValueError(f"run_entity names task labels not in the session: {sorted(unknown)}")
     for task in session_def.tasks:
-        run_entity = len(runs_by_label[task.task_label]) > 1
+        run_entity_here = len(runs_by_label[task.task_label]) > 1 or task.task_label in keep_run
         for run in task.run_numbers():
             proto_ovr = (
                 run_protocols.get(task.task_label, {}).get(run)
@@ -313,7 +325,7 @@ def build_config(
                 _build_bold_description(
                     task, run, subject, session,
                     series_number=bold_sn,
-                    run_entity=run_entity,
+                    run_entity=run_entity_here,
                     protocol_override=proto_ovr,
                     series_description=desc_ovr,
                 )
@@ -323,7 +335,7 @@ def build_config(
                     _build_sbref_description(
                         task, run, subject, session,
                         series_number=sbref_sn,
-                        run_entity=run_entity,
+                        run_entity=run_entity_here,
                         protocol_override=proto_ovr,
                         series_description=desc_ovr,
                     )

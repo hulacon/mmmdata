@@ -79,6 +79,7 @@ class OverrideResult:
     run_series: dict[str, dict[int, dict[str, int]]] | None = None
     run_descriptions: dict[str, dict[int, str]] | None = None
     fmap_desc_map: dict[str, str] | None = None
+    run_entity: tuple[str, ...] | None = None
 
 
 def load_overrides(overrides_path: Path) -> dict[str, Any]:
@@ -208,6 +209,9 @@ def apply_overrides(
     # --- Fieldmap description suffix map ---
     fmap_desc_map = ovr.get("fmap_desc_map")
 
+    # --- Task labels that keep run-NN with a single run ---
+    run_entity = tuple(ovr["run_entity"]) if "run_entity" in ovr else None
+
     return OverrideResult(
         session_def=session_def,
         fmap_info=fmap_info,
@@ -215,4 +219,5 @@ def apply_overrides(
         run_series=run_series,
         run_descriptions=run_descriptions,
         fmap_desc_map=fmap_desc_map,
+        run_entity=run_entity,
     )

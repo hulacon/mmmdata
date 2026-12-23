@@ -395,3 +395,35 @@ protocol_base = "final_cued_recall_run{n}"
 fmap_group = "encoding"
 runs = 4
 has_sbref = true
+
+# =============================================================================
+# ses-31: aborted first attempt at ses-17 — TBencoding run 1 only (archival repeat)
+# =============================================================================
+# Outside the 30-session schedule, so session_type is named here. The session
+# stopped after encoding run 1, which is complete and is the same 65 trials, in
+# the same order, as ses-17's run 1 five days later. So ses-17 run 1 is those
+# pairs' second presentation (OPEN-QUESTIONS Q18). Every series is a scanner
+# re-reconstruction (`_RR` description), so the BOLD/SBRef are matched by
+# description and the fieldmaps by series number. run_entity keeps `run-01`,
+# so the file is named like run 1 in every other TB session and like its events.
+# (Ben, 2026-12-23: BIDSify with canonical labels.)
+[ses-31]
+note = "Aborted attempt at ses-17: TBencoding run 1 only, all series _RR"
+session_type = "tb_middle"
+fmap_strategy = "series_number"
+fmap_groups = ["encoding"]
+run_entity = ["TBencoding"]
+
+[[ses-31.tasks]]
+task_label = "TBencoding"
+protocol_base = "cued_recall_encoding_run{n}"
+fmap_group = "encoding"
+runs = 1
+has_sbref = true
+
+[ses-31.run_descriptions.TBencoding]
+1 = "cued_recall_encoding_run1_RR"
+
+[ses-31.fmap_series.encoding]
+ap = 28
+pa = 29

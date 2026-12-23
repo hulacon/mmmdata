@@ -1,0 +1,55 @@
+{
+  "descriptions": [
+    {
+      "id": "task_TBencoding",
+      "datatype": "func",
+      "suffix": "bold",
+      "custom_entities": "task-TBencoding_run-01",
+      "criteria": {
+        "ProtocolName": "cued_recall_encoding_run1",
+        "SeriesDescription": "cued_recall_encoding_run1_RR"
+      },
+      "sidecar_changes": {
+        "TaskName": "TBencoding",
+        "B0FieldSource": "B0map_encoding_sub06_ses31"
+      }
+    },
+    {
+      "id": "task_TBencoding",
+      "datatype": "func",
+      "suffix": "sbref",
+      "custom_entities": "task-TBencoding_run-01",
+      "criteria": {
+        "SeriesDescription": "cued_recall_encoding_run1_RR_SBRef"
+      },
+      "sidecar_changes": {
+        "TaskName": "TBencoding",
+        "B0FieldSource": "B0map_encoding_sub06_ses31"
+      }
+    },
+    {
+      "datatype": "fmap",
+      "suffix": "epi",
+      "custom_entities": "dir-AP",
+      "criteria": {
+        "SeriesDescription": "se_epi_ap*",
+        "SeriesNumber": "28"
+      },
+      "sidecar_changes": {
+        "B0FieldIdentifier": "B0map_encoding_sub06_ses31"
+      }
+    },
+    {
+      "datatype": "fmap",
+      "suffix": "epi",
+      "custom_entities": "dir-PA",
+      "criteria": {
+        "SeriesDescription": "se_epi_pa*",
+        "SeriesNumber": "29"
+      },
+      "sidecar_changes": {
+        "B0FieldIdentifier": "B0map_encoding_sub06_ses31"
+      }
+    }
+  ]
+}
