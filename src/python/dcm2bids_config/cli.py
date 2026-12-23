@@ -147,17 +147,24 @@ def generate_one(
         "warnings": [],
     }
 
-    # 1. Look up session definition
+    # 1. Load overrides, then look up the session definition. A session
+    #    outside the schedule (an aborted, repeated one) is generated only if
+    #    its overrides name a session_type.
+    overrides_path = _resolve_overrides_path(config_dir, subject)
+    overrides = load_overrides(overrides_path)
     try:
         session_def = get_session_def(session)
     except KeyError:
-        result["status"] = "skipped"
-        result["warnings"].append(f"{session} not in session schedule")
-        return result
+        declared = overrides.get(session, {}).get("session_type")
+        if declared is None:
+            result["status"] = "skipped"
+            result["warnings"].append(f"{session} not in session schedule")
+            return result
+        from .session_defs import SESSION_TYPES
+        session_def = SESSION_TYPES[declared]
+        result["warnings"].append(f"{session} not in session schedule; session_type {declared!r} from overrides")
 
-    # 2. Load overrides
-    overrides_path = _resolve_overrides_path(config_dir, subject)
-    overrides = load_overrides(overrides_path)
+    # 2. Apply overrides
     ovr_result = apply_overrides(session, session_def, overrides)
     session_def = ovr_result.session_def
     override_fmap = ovr_result.fmap_info
@@ -212,6 +219,7 @@ def generate_one(
             run_series=ovr_result.run_series,
             run_descriptions=ovr_result.run_descriptions,
             fmap_desc_map=ovr_result.fmap_desc_map,
+            run_entity=ovr_result.run_entity,
         )
     except ValueError as e:
         result["status"] = "error"
