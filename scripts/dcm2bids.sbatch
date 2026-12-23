@@ -83,10 +83,14 @@ if [ "${EXIT_STATUS}" -eq 0 ]; then
     SUB_LABEL="${SUBJECT#sub-}"
     ANAT_COUNT=$(find "${BIDS_DIR}/${SUBJECT}" -path "*/anat/*" \( -name "*_T1w.nii.gz" -o -name "*_T2w.nii.gz" \) 2>/dev/null | wc -l)
     if [ "${ANAT_COUNT}" -gt 0 ]; then
-        DEFACE_FLAGS=""
-        if [ ! -d "${OUTPUT_DIR}/fmriprep/${SUBJECT}" ]; then
-            DEFACE_FLAGS="--raw-only"
-        fi
+        # Always --raw-only: this guard defaces newly converted raw anatomy, and
+        # only legs with a target left to deface are computed, so a raw T1w in
+        # a new session gets pydeface directly in either mode. Full mode is for
+        # derivatives built on faced input, which is not this guard's job (and
+        # since D11 v2 reads defaced input). It used to key on
+        # derivatives/fmriprep/<sub>, which stopped meaning "has v1 fMRIPrep"
+        # when v1 moved to fmriprep_v1 (2026-12-17).
+        DEFACE_FLAGS="--raw-only"
         echo "Defacing guard: ${ANAT_COUNT} anat NIfTIs under ${SUBJECT}; running deface_anat.py run ${DEFACE_FLAGS}"
         module load fsl/6.0.7.9 2>/dev/null || true
         export FSLOUTPUTTYPE=NIFTI_GZ

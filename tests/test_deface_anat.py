@@ -457,3 +457,112 @@ def test_reports_skip_files_already_recorded_as_moved(tmp_path, monkeypatch):
     bundle.write_text("defaced rebuild")
     assert da.cmd_reports(A()) == 0            # second pass: skipped, not refused
     assert bundle.read_text() == "defaced rebuild"
+
+
+# --------------------------------------------------------------------------- #
+# a re-run defaces only what is pending (2026-12-18 regression)               #
+# --------------------------------------------------------------------------- #
+def _stub_pydeface(monkeypatch, calls):
+    def fake(self, image, tag):
+        calls.append(Path(image).name)
+        out = self.work / f"pydeface_{tag}" / "facemask.nii.gz"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        return da.save_mask(_face(), nib.load(image), out)
+    monkeypatch.setattr(da.Legs, "pydeface_mask", fake)
+
+
+def _defaced_once(tmp_path, monkeypatch):
+    """A raw-only subject with ses-01 defaced and its mask kept, then a new
+    session's T1w converted: the state after-conversion met on 2026-12-18."""
+    r = _roots(tmp_path)
+    monkeypatch.setattr(da, "load_roots", lambda: r)
+    monkeypatch.setattr(da, "montage", lambda image, face, out, title: out)
+    anat = r.bids / "sub-01" / "ses-01" / "anat"
+    anat.mkdir(parents=True)
+    _write_nifti(anat / "sub-01_ses-01_acq-MPR_run-01_T1w.nii.gz", _vol(seed=1))
+    calls = []
+    _stub_pydeface(monkeypatch, calls)
+    class A: subject = "01"; dry_run = False; raw_only = True; work = None
+    assert da.cmd_run(A()) == 0 and calls == ["sub-01_ses-01_acq-MPR_run-01_T1w.nii.gz"]
+    new = r.bids / "sub-01" / "ses-28" / "anat"
+    new.mkdir(parents=True)
+    _write_nifti(new / "sub-01_ses-28_acq-MPR_T1w.nii.gz", _vol(seed=28))
+    return r, A, calls
+
+
+def test_rerun_computes_only_the_new_sessions_leg(tmp_path, monkeypatch):
+    r, A, calls = _defaced_once(tmp_path, monkeypatch)
+    kept = r.defacing_dir("01") / "masks" / "raw_sub-01_ses-01_acq-MPR_run-01_facemask.nii.gz"
+    kept_sha = da.sha256(kept)
+    leg_before = json.loads(r.provenance_path("01").read_text())["legs"]["raw:sub-01_ses-01_acq-MPR_run-01"]
+    calls.clear()
+    assert da.cmd_run(A()) == 0
+    assert calls == ["sub-01_ses-28_acq-MPR_T1w.nii.gz"]           # ses-01 is not recomputed
+    prov = json.loads(r.provenance_path("01").read_text())
+    assert da.sha256(kept) == kept_sha                              # its kept mask is untouched
+    assert prov["legs"]["raw:sub-01_ses-01_acq-MPR_run-01"] == leg_before
+    new = r.bids / "sub-01" / "ses-28" / "anat" / "sub-01_ses-28_acq-MPR_T1w.nii.gz"
+    assert prov["files"][str(new)]["sha_after"] == da.sha256(new)
+    calls.clear()
+    assert da.cmd_run(A()) == 0 and calls == []                     # third run: nothing pending
+
+
+def test_keep_mask_never_sets_times(tmp_path, monkeypatch):
+    """copy2's copystat cannot set times on a kept mask another operator owns."""
+    def no_copy2(*a, **k):
+        raise PermissionError("[Errno 1] Operation not permitted (copystat)")
+    monkeypatch.setattr(da.shutil, "copy2", no_copy2)
+    src = da.save_mask(_face(), nib.Nifti1Image(_vol(), np.eye(4)), tmp_path / "a.nii.gz")
+    kept = tmp_path / "kept.nii.gz"
+    da.keep_mask(src, kept, "raw:x", {"files": {}}, set())
+    assert da.sha256(kept) == da.sha256(src)
+
+
+def test_keep_mask_refuses_to_replace_a_mask_in_use(tmp_path):
+    img = nib.Nifti1Image(_vol(), np.eye(4))
+    kept = da.save_mask(_face(), img, tmp_path / "kept.nii.gz")
+    other = da.save_mask(~_face(), img, tmp_path / "other.nii.gz")
+    prov = {"files": {"/bids/done_T1w.nii.gz": {"leg": "raw:x", "sha_after": "s"}}}
+    with pytest.raises(RuntimeError, match="refusing to replace"):
+        da.keep_mask(other, kept, "raw:x", prov, set())
+    da.keep_mask(other, kept, "raw:x", prov, {"/bids/done_T1w.nii.gz"})   # its only user is being redone
+    assert da.sha256(kept) == da.sha256(other)
+
+
+def test_plan_refuses_a_target_matching_neither_sha(tmp_path):
+    r = _roots(tmp_path)
+    anat = r.bids / "sub-01" / "ses-01" / "anat"
+    anat.mkdir(parents=True)
+    t1 = _write_nifti(anat / "sub-01_ses-01_acq-MPR_run-01_T1w.nii.gz", _vol())
+    lay = da.discover(r, "01", raw_only=True)
+    prov = {"files": {str(t1): {"sha_before": "a", "sha_after": "b"}}}
+    with pytest.raises(RuntimeError, match="neither"):
+        da.plan_targets(lay, prov)
+
+
+def test_full_mode_pending_carry_reads_the_kept_t1w_face(tmp_path, monkeypatch):
+    """A carried leg with work left, on a subject whose T1w leg is done, is
+    carried from the kept T1w face mask, never from a new pydeface run."""
+    r = _fake_tree(tmp_path)
+    lay = da.discover(r, "01")
+    kept_t1w = da.save_mask(_face(), nib.load(lay.fp_t1w), tmp_path / "kept_T1w_facemask.nii.gz")
+    prov = {"legs": {"T1w": {"facemask": str(kept_t1w), "brainmask": None}}, "files": {}}
+    monkeypatch.setattr(da.Legs, "pydeface_mask", lambda *a, **k: pytest.fail("T1w leg recomputed"))
+    seen = []
+    def fake_carry(self, face_t1w, brain_t1w, t1w_image, reference, transforms, tag):
+        seen.append(Path(face_t1w))
+        return (da.save_mask(_face(), nib.load(reference), self.work / f"{tag}_f.nii.gz"),
+                da.save_mask(_brain(), nib.load(reference), self.work / f"{tag}_b.nii.gz"), reference)
+    monkeypatch.setattr(da.Legs, "carry_ants", fake_carry)
+    key = "raw:sub-01_ses-01_acq-MPR_run-02"
+    masks = da.compute_masks(lay, r, da.Legs(r, tmp_path / "w", lambda *_: None), False,
+                             lambda *_: None, needed={key}, prov=prov)
+    assert set(masks) == {key} and seen == [kept_t1w]
+
+
+def test_a_dependency_without_a_kept_mask_stops_the_run(tmp_path):
+    r = _fake_tree(tmp_path)
+    lay = da.discover(r, "01")
+    with pytest.raises(RuntimeError, match="no kept mask"):
+        da.compute_masks(lay, r, da.Legs(r, tmp_path / "w", lambda *_: None), False, lambda *_: None,
+                         needed={"MNI"}, prov={"legs": {}, "files": {}})
