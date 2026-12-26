@@ -1,10 +1,12 @@
 ---
-title: Browse the dataset with mmmview
+title: mmmview
 parent: Tools
+has_children: true
+has_toc: false
 nav_order: 0
 ---
 
-# Browse the dataset with mmmview
+# mmmview
 
 `mmmview` turns your copy of the dataset into pages in your web browser. Each
 folder gets a page that says what it is and what it holds. Each brain map gets

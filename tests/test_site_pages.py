@@ -68,11 +68,26 @@ def test_exclusions_match_the_site_config():
     assert set(EXCLUDED) <= listed
 
 
-def test_tools_page_links_every_listed_tool(tmp_path):
+def _front_matter(page):
+    return dict(line.split(": ", 1) for line in page.read_text().split("---\n")[1].splitlines())
+
+
+def test_each_tool_has_one_entry_under_tools(tmp_path):
+    """Its guide, titled with its name; the generated reference is under the guide."""
+    generated = list(_generate(tmp_path).glob("*.md"))
+    pages = [_front_matter(p) for p in [*(DOCS / "doc").glob("*.md"), *generated]]
+    assert sorted(p["title"] for p in pages if p.get("parent") == "Tools") == sorted(SITE_CODE)
+    titles = {p["title"] for p in pages}
+    assert all(p["parent"] in titles for p in pages if "parent" in p)
+
+
+def test_tools_page_links_each_guide_and_guides_their_reference(tmp_path):
     out = _generate(tmp_path)
-    links = set(re.findall(r"\]\(code/([^)]+)\)", (DOCS / "doc" / "tools.md").read_text()))
-    assert links == {"mmmget", "tools_mmmview"}
-    assert all((out / f"{link}.md").is_file() for link in links)
+    links = re.findall(r"\]\(([\w/-]+)\)", (DOCS / "doc" / "tools.md").read_text())
+    assert sorted(links) == sorted(f"{name}-guide" for name in SITE_CODE)
+    for name, ref in {"mmmget": "mmmget", "mmmview": "tools_mmmview"}.items():
+        assert f"](code/{ref})" in (DOCS / "doc" / f"{name}-guide.md").read_text()
+        assert (out / f"{ref}.md").is_file()
 
 
 def test_repo_guides_have_no_dead_links():

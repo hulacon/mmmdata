@@ -70,10 +70,12 @@ def test_subpackage_is_listed_by_dotted_name(tmp_path):
     _run(src, out, "--packages", "pkg.sub", "--parent", "Section")
 
     index = _front_matter(out / "pkg_sub.md")
-    assert (index["title"], index["parent"]) == ("pkg.sub", "Section")
+    # the reference sits under the hand-written guide titled "pkg.sub"
+    assert (index["title"], index["parent"], index["grand_parent"]) == (
+        "pkg.sub reference", "pkg.sub", "Section")
     inner = out / "pkg_sub_inner.md"
     fm = _front_matter(inner)
-    assert (fm["parent"], fm["grand_parent"]) == ("pkg.sub", "Section")
+    assert (fm["parent"], fm["grand_parent"]) == ("pkg.sub reference", "pkg.sub")
     assert "`src/python/pkg/sub/inner.py`" in inner.read_text()
 
 
@@ -84,7 +86,9 @@ def test_tool_page_renders_docstring(tmp_path):
 
     page = out / "tools_tool.md"
     assert [p.name for p in out.iterdir()] == [page.name]
-    assert _front_matter(page)["parent"] == "Section"
+    fm = _front_matter(page)
+    assert (fm["title"], fm["parent"], fm["grand_parent"]) == (
+        "tool reference", "tool", "Section")
     text = page.read_text()
     assert "&lt;sub-##>/viz/" in text          # prose escaped
     assert "`<kept>`" in text                  # code span untouched

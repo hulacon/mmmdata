@@ -6,16 +6,19 @@ packages (one page per module, from its docstrings) and ``--tools`` for
 command-line scripts (one page each, from the module docstring). The site's
 list is in ``scripts/update_docs.sh``.
 
-Hierarchy (3 levels, matching just-the-docs sidebar limits), with
-``--parent`` naming an existing page:
+With ``--parent`` naming a hand-written page, each package and tool has one
+entry under it: a hand-written guide titled with its name. The generated
+reference goes under the guide:
 
-    <parent>            (level 1 - a hand-written page)
-    |-- Package         (level 2 - <package>.md)
-    |   `-- Module      (level 3 - <package>_<module>.md, items inline)
-    `-- Tool            (level 2 - tools_<script>.md)
+    <parent>                     (hand-written)
+    |-- <package>                (hand-written guide, titled <package>)
+    |   `-- <package> reference  (<package>.md)
+    |       `-- <module>         (<package>_<module>.md, items inline)
+    `-- <tool>                   (hand-written guide, titled <tool>)
+        `-- <tool> reference     (tools_<tool>.md)
 
-A subpackage is listed by its dotted name (``pkg.sub``) and gets a level-2
-entry of its own; listing ``pkg`` does not include it.
+A subpackage is listed by its dotted name (``pkg.sub``) and has a guide of
+its own; listing ``pkg`` does not include it.
 
 A tool's docstring is its user guide; its internal functions are not an API
 anyone calls, so they are not listed.
@@ -312,6 +315,18 @@ class JekyllGenerator:
         self.parent = parent
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
+    def _reference_header(self, name: str, nav_order: int,
+                          has_children: bool = False) -> str:
+        """Front matter and heading of the reference page under *name*'s guide."""
+        lines = ["---", f"title: {name} reference"]
+        if self.parent:
+            lines += [f"parent: {name}", f"grand_parent: {self.parent}"]
+        lines.append(f"nav_order: {nav_order}")
+        if has_children:
+            lines.append("has_children: true")
+            lines.append("has_toc: false")  # the page lists its modules itself
+        return "\n".join([*lines, "---", "", f"# {name} reference", "", ""])
+
     # -- package index -----------------------------------------------------
 
     def write_package_index(
@@ -321,17 +336,9 @@ class JekyllGenerator:
         nav_order: int,
     ) -> Path:
         pkg_name, slug = pkg["name"], pkg["slug"]
-        display = pkg_name
         p = self.output_dir / f"{slug}.md"
         with open(p, "w") as f:
-            f.write("---\n")
-            f.write(f"title: {display}\n")
-            if self.parent:
-                f.write(f"parent: {self.parent}\n")
-            f.write(f"nav_order: {nav_order}\n")
-            f.write("has_children: true\n")
-            f.write("---\n\n")
-            f.write(f"# {display}\n\n")
+            f.write(self._reference_header(pkg_name, nav_order, has_children=True))
             f.write(f"Modules in the `{pkg_name}` package.\n\n")
             f.write("| Module | Description |\n")
             f.write("|--------|-------------|\n")
@@ -357,9 +364,9 @@ class JekyllGenerator:
         with open(p, "w") as f:
             f.write("---\n")
             f.write(f"title: {mod['name']}\n")
-            f.write(f"parent: {display}\n")
+            f.write(f"parent: {display} reference\n")
             if self.parent:
-                f.write(f"grand_parent: {self.parent}\n")
+                f.write(f"grand_parent: {display}\n")
             f.write(f"nav_order: {nav_order}\n")
             f.write("---\n\n")
             f.write(f"# {mod['name']}\n\n")
@@ -401,13 +408,7 @@ class JekyllGenerator:
             name = tool.parent.name if tool.stem == "__init__" else tool.stem
             p = self.output_dir / f"tools_{name}.md"
             with open(p, "w") as f:
-                f.write("---\n")
-                f.write(f"title: {name}\n")
-                if self.parent:
-                    f.write(f"parent: {self.parent}\n")
-                f.write(f"nav_order: {nav_order + idx}\n")
-                f.write("---\n\n")
-                f.write(f"# {name}\n\n")
+                f.write(self._reference_header(name, nav_order + idx))
                 f.write(f"**Source:** `{_repo_relative(tool)}` · every flag: "
                         f"`{name} --help`\n")
                 f.write("{: .fs-3 .text-grey-dk-000 }\n\n")
@@ -599,7 +600,7 @@ def main():
     parser.add_argument(
         "--parent",
         default="",
-        help="Title of the page to nest every package and tool under "
+        help="Title of the page the guides are under; see Hierarchy above "
              "(default: top level)",
     )
 
