@@ -91,6 +91,18 @@ mmmview derivatives/nilearn_glm/sub-03/func/sub-03_task-TBencoding_space-T1w_con
 
 This one writes a single HTML file (46 MB) and opens it in your browser.
 
+A volume opens as three slices and a 3D view. Click to move the crosshair,
+scroll to change slice, and drag the 3D view to turn it. The panel on the
+right shows the value (or, for an atlas, the region) and coordinates at the
+crosshair. It also picks which map is shown and sets its opacity and, for
+statistical maps, its threshold. On a surface, drag to rotate and scroll to
+zoom.
+
+![A volume view: coronal, sagittal and axial slices and a 3D view of an atlas in color over a template brain, with the region at the crosshair and the opacity control on the right.](images/mmmview/volume-view.png)
+
+*An example of the volume view: the Schaefer 2018 atlas (100 parcels, colored
+by network) on the MNI152 template brain. Maps from the dataset open the same way.*
+
 ## Find results by name
 
 Three commands find results by subject and task instead of by path. Run them
