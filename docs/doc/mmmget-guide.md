@@ -1,10 +1,12 @@
 ---
-title: Load the data with mmmget
+title: mmmget
 parent: Tools
+has_children: true
+has_toc: false
 nav_order: 1
 ---
 
-# Load the data with mmmget
+# mmmget
 
 `mmmget` is a Python package that loads analysis inputs from your copy of
 the dataset: the preprocessed runs, their confound regressors, the stimulus

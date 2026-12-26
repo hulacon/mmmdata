@@ -5,7 +5,7 @@ The site (https://hulacon.github.io/mmmdata/) has two parts:
 | Part | Location | Source | Updated by |
 |------|----------|--------|------------|
 | Dataset | `docs/doc/shared/` | `mmmdata-docs` (git submodule) | `update-shared-docs.yml` |
-| Tools | `docs/doc/tools.md`, `docs/doc/code/` | Hand-written page, plus docstrings | `pages.yml`, which runs `update_docs.sh` |
+| Tools | `docs/doc/tools.md`, `docs/doc/*-guide.md`, `docs/doc/code/` | Hand-written pages, plus docstrings | `pages.yml`, which runs `update_docs.sh` |
 
 ## What goes on the site
 
@@ -19,7 +19,10 @@ To add a package or a command-line tool:
 
 1. Add it to `PACKAGES` or `TOOLS` in `scripts/update_docs.sh`.
 2. Add it to `SITE_CODE` in `tests/test_site_pages.py`.
-3. Link it from `docs/doc/tools.md`.
+3. Write its guide, `docs/doc/<name>-guide.md`, with `title: <name>` and
+   `parent: Tools`. This is its one entry under Tools; the generated reference
+   goes under it. Link the reference from the guide.
+4. Link the guide from `docs/doc/tools.md`.
 
 A new hand-written page goes in `SITE_PAGES` in the same test. The test fails if
 the site would publish a page that is not listed, or if a listed one is missing.
