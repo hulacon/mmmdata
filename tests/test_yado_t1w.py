@@ -112,7 +112,7 @@ def test_the_record_names_everything_that_ran(job, owner):
     assert got["YADOWeights"]["SHA256"] == hashlib.sha256(b"weights").hexdigest()
     assert got["YADOContainer"]["SHA256"] == hashlib.sha256(b"image").hexdigest()
     assert got["FreeSurferVersion"] == "fs-test-8"
-    assert (got["PasteCode"]["Commit"], got["PasteCode"]["Modified"]) == (job.commit, False)
+    assert (got["MaskAndPasteCode"]["Commit"], got["MaskAndPasteCode"]["Modified"]) == (job.commit, False)
     assert got["PasteQC"]["mask_fraction_inside_crop"] == 1.0
     tree = json.loads((job.out / "dataset_description.json").read_text())
     assert [g["Version"] for g in tree["GeneratedBy"]] == [job.yado_commit, job.commit, "fs-test-8"]
@@ -143,18 +143,19 @@ def test_an_edited_script_can_be_run_on_purpose_and_says_so(job):
         f.write("# edit\n")
     assert job.run().returncode != 0
     assert job.run(ALLOW_MODIFIED="1").returncode == 0
-    assert job.record()["PasteCode"]["Modified"] is True
+    assert job.record()["MaskAndPasteCode"]["Modified"] is True
 
 
-def test_a_finished_image_is_kept_only_if_made_the_same_way(job):
+@pytest.mark.parametrize("edited", ["yado_paste.py", "yado_t1w.sbatch"])
+def test_a_finished_image_is_kept_only_if_made_the_same_way(job, edited):
     assert job.run().returncode == 0
     (job.code / "unrelated").write_text("x")
     commit_all(job.code)  # the repo moving on is not another way of making the image
     again = job.run()
     assert again.returncode == 0 and "done already" in again.stdout
     assert job.calls.read_text().count("ran") == 1
-    with open(job.code / "scripts" / "yado_paste.py", "a") as f:
-        f.write("# another paste\n")
+    with open(job.code / "scripts" / edited, "a") as f:
+        f.write("# another way\n")
     commit_all(job.code)
     mixed = job.run()
     assert mixed.returncode != 0 and "made another way" in mixed.stdout

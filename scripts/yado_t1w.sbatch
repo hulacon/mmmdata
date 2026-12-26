@@ -105,9 +105,10 @@ done
 if [ "$MODIFIED" = true ] && [ "${ALLOW_MODIFIED:-0}" != 1 ]; then
     die "yado_t1w.sbatch or yado_paste.py is not as committed at $OUR_COMMIT. Commit the edit, or submit again if the checkout moved on while this job waited."
 fi
-# The paste's own content hash: the commit moves with every unrelated change to
-# the repo, and a subject added later must still match on what it was made with.
-PASTE_BLOB=$(git_at "$HERE" hash-object "$HERE/yado_paste.py")
+# The two files' own content hashes: the commit moves with every unrelated change
+# to the repo, and a subject added later must still match on what it was made with.
+JOB_BLOB=$(git_at "$HERE" hash-object --stdin < "$0")
+PASTE_BLOB=$(git_at "$HERE" hash-object --stdin < "$HERE/yado_paste.py")
 FS_VERSION=$(apptainer exec "$FREESURFER_SIF" cat "${FS_BIN%/bin}/build-stamp.txt") || die "cannot read FreeSurfer's version"
 
 mapfile -t T1WS < <(find "$BIDS_DIR/$SUBJECT" -path '*/anat/*' -name "${SUBJECT}_*_T1w.nii.gz" | sort)
@@ -143,7 +144,7 @@ for IN in "${T1WS[@]}"; do
     name=$(basename "$IN" _T1w.nii.gz)
     OUT="$OUT_ROOT/$(dirname "$rel")/${name}_desc-yado_T1w.nii.gz"
     if [ -s "$OUT" ] && [ -s "${OUT%.nii.gz}.json" ]; then
-        for want in "$YADO_COMMIT" "$WEIGHTS_SHA" "$CONTAINER_SHA" "\"PasteBlob\": \"$PASTE_BLOB\""; do
+        for want in "$YADO_COMMIT" "$WEIGHTS_SHA" "$CONTAINER_SHA" "$FS_VERSION" "$JOB_BLOB" "$PASTE_BLOB"; do
             grep -qF -- "$want" "${OUT%.nii.gz}.json" ||
                 die "$OUT was made another way (its sidecar lacks $want). Move the tree away to redo it."
         done
@@ -172,8 +173,8 @@ for IN in "${T1WS[@]}"; do
   "YADOContainer": {"DOI": "$CONTAINER_DOI", "File": "dagobah.sif", "SHA256": "$CONTAINER_SHA"},
   "Mask": "mri_synthstrip -t 2, mri_binarize --min 0.5 --dilate 2",
   "FreeSurferVersion": "$FS_VERSION",
-  "PasteCode": {"Repo": "$OUR_URL", "Commit": "$OUR_COMMIT", "Modified": $MODIFIED,
-                "Files": ["scripts/yado_t1w.sbatch", "scripts/yado_paste.py"], "PasteBlob": "$PASTE_BLOB"},
+  "MaskAndPasteCode": {"Repo": "$OUR_URL", "Commit": "$OUR_COMMIT", "Modified": $MODIFIED,
+                "Files": {"scripts/yado_t1w.sbatch": "$JOB_BLOB", "scripts/yado_paste.py": "$PASTE_BLOB"}},
   "SLURMJobID": "${SLURM_JOB_ID:-}",
   "PasteQC": $(cat "$W/paste_qc.json")
 }
