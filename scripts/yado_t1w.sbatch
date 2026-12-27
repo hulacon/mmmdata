@@ -3,7 +3,7 @@
 #SBATCH --account=hulacon
 #SBATCH --partition=gpu,preempt
 #SBATCH --requeue
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:nvidia_a100_80gb_pcie_3g.40gb:1
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=16G
@@ -30,14 +30,19 @@
 # brain rather than YADO's axis-order-dependent dummy mask (YADO adds its own
 # 10-voxel margin and asserts every in-plane extent fits 224 voxels; a
 # 10-voxel dilation overflowed on a real subject). YADO denoises the crop;
-# yado_paste.py puts it back into the full field of view, because recon-all
-# needs the whole head: the output is the input rescaled to uint8 exactly as
-# YADO rescales it, with the crop replaced by the prediction. Same grid as
-# the input.
+# yado_paste.py puts it back into the full field of view, so that recon-all
+# gets the whole head on the scan's own grid: the output is the input rescaled
+# to uint8 exactly as YADO rescales it, with the crop replaced by the
+# prediction.
 #
 # Provenance: the job stops unless YADO's commit, weights and container are the
 # pinned ones and this script and yado_paste.py are as committed. Every image's
 # sidecar and the tree's dataset_description.json name all of them.
+#
+# One GPU type for everyone (--gres above): another one can move some voxels by
+# one grey level. The sidecar says which GPU ran.
+#
+# Methods, for people using the images: docs/repo/t1w-denoising.md
 #
 # Idempotent: an image already written is skipped, so a requeued (preempted)
 # job resumes. One written by another YADO, other weights or another version of
@@ -114,7 +119,9 @@ FS_VERSION=$(apptainer exec "$FREESURFER_SIF" cat "${FS_BIN%/bin}/build-stamp.tx
 mapfile -t T1WS < <(find "$BIDS_DIR/$SUBJECT" -path '*/anat/*' -name "${SUBJECT}_*_T1w.nii.gz" | sort)
 [ "${#T1WS[@]}" -gt 0 ] || { echo "ERROR: no T1w under $BIDS_DIR/$SUBJECT"; exit 1; }
 echo "=== YADO $YADO_MODEL (repo ${YADO_COMMIT:0:7}, mmmdata ${OUR_COMMIT:0:7}, modified=$MODIFIED): $SUBJECT, ${#T1WS[@]} T1w  ($(hostname), $(date))"
-nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+# -L, because the other forms name the card and not the slice of it this job got.
+GPU=$(nvidia-smi -L | sed -e 's/ (UUID.*//' -e 's/ *Device .*//' | tr -s ' \n' ' ' | sed 's/ $//') || GPU=""
+echo "GPU: ${GPU:-unknown}"
 
 mkdir -p "$OUT_ROOT"
 if [ ! -e "$OUT_ROOT/dataset_description.json" ]; then
@@ -175,6 +182,7 @@ for IN in "${T1WS[@]}"; do
   "FreeSurferVersion": "$FS_VERSION",
   "MaskAndPasteCode": {"Repo": "$OUR_URL", "Commit": "$OUR_COMMIT", "Modified": $MODIFIED,
                 "Files": {"scripts/yado_t1w.sbatch": "$JOB_BLOB", "scripts/yado_paste.py": "$PASTE_BLOB"}},
+  "GPU": "$GPU",
   "SLURMJobID": "${SLURM_JOB_ID:-}",
   "PasteQC": $(cat "$W/paste_qc.json")
 }
