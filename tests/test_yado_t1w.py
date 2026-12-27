@@ -32,6 +32,12 @@ esac
 """
 
 
+NVIDIA_SMI = """#!/bin/bash
+echo "GPU 0: Test Card (UUID: GPU-0000)"
+echo "  MIG 3g.40gb     Device  0: (UUID: MIG-0000)"
+"""
+
+
 def git(cwd: Path, *args: str) -> str:
     who = ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]
     return subprocess.run(["git", *who, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -78,7 +84,7 @@ class Job:
         (self.code / "scripts" / "load_config.sh").write_text(
             f"export BIDS_DIR={self.bids} SINGULARITY_DIR={root}/images CODE_ROOT={self.code} FREESURFER_SIF={root}/fs.sif\n")
         self.commit = commit_all(self.code)
-        for name, body in {"apptainer": APPTAINER, "nvidia-smi": "#!/bin/bash\n"}.items():
+        for name, body in {"apptainer": APPTAINER, "nvidia-smi": NVIDIA_SMI}.items():
             (root / "bin" / name).write_text(body)
             (root / "bin" / name).chmod(0o755)
         # Without BASH_ENV and friends, which bring back the cluster's own `module`.
@@ -113,6 +119,7 @@ def test_the_record_names_everything_that_ran(job, owner):
     assert got["YADOContainer"]["SHA256"] == hashlib.sha256(b"image").hexdigest()
     assert got["FreeSurferVersion"] == "fs-test-8"
     assert (got["MaskAndPasteCode"]["Commit"], got["MaskAndPasteCode"]["Modified"]) == (job.commit, False)
+    assert got["GPU"] == "GPU 0: Test Card MIG 3g.40gb"
     assert got["PasteQC"]["mask_fraction_inside_crop"] == 1.0
     tree = json.loads((job.out / "dataset_description.json").read_text())
     assert [g["Version"] for g in tree["GeneratedBy"]] == [job.yado_commit, job.commit, "fs-test-8"]

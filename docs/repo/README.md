@@ -8,6 +8,7 @@ the two tools for working with it, `mmmget` and `mmmview`.
 | Guide | Covers |
 |---|---|
 | [conversion.md](conversion.md) | Scanner, behavioral and physio data to BIDS |
+| [t1w-denoising.md](t1w-denoising.md) | Denoising T1w images with YADO: what is the tool's default and what is not |
 | [stimulus-features.md](stimulus-features.md) | Running the stimulus feature extraction |
 | [human-labels.md](human-labels.md) | Writing a labeling task and ingesting raters' answers |
 | [model-ratings.md](model-ratings.md) | Film features made here: shots and editing pace, and ratings by a Claude model |

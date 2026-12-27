@@ -2,9 +2,9 @@
 
 YADO rescales its input to uint8 (FastSurfer's robust 0-99.9 % rescale, no
 resampling), crops to the mask's bounding box, and writes the denoised crop as
-uint8 with the crop's affine.  recon-all needs the whole head, so the output
-here is the rescaled original with the crop region replaced by the
-prediction: same scale on both sides of the seam, same grid as the input.
+uint8 with the crop's affine.  recon-all is given the whole head on the scan's
+own grid, so the output here is the rescaled original with the crop region
+replaced by the prediction: same scale on both sides of the seam, same grid as the input.
 
 Run inside YADO's image with the repo on sys.path (for its rescale).
 
