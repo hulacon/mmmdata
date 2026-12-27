@@ -12,8 +12,7 @@ sbatch --export=ALL,SUBJECT=sub-## scripts/yado_t1w.sbatch
 
 ## What happens to each T1w
 
-1. SynthStrip (`mri_synthstrip -t 2`, FreeSurfer 8.2.0) makes a brain mask, which is
-   widened by 2 voxels.
+1. SynthStrip (FreeSurfer 8.2.0) makes a brain mask, which is widened by 2 voxels.
 2. YADO crops the image to that mask plus 10 voxels, and denoises the crop.
 3. `scripts/yado_paste.py` puts the crop back into the full image.
 
