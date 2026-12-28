@@ -8,6 +8,7 @@ and task filtering.
 Usage:
     python run_all.py [--dry-run] [--subjects sub-03,sub-04] [--tasks encoding,math]
     python run_all.py --subjects sub-06 --sessions ses-10,ses-11
+    python run_all.py --eye-sidecars-only [--dry-run]  # refresh eye-tracking JSONs, keep the TSVs
     python run_all.py --validate [--subjects sub-##]   # convert, then validate
     python validate.py [--subjects sub-##]              # validate only
 """
@@ -17,6 +18,7 @@ import csv
 import os
 import sys
 import traceback
+from functools import partial
 
 from common import BIDS_ROOT, SOURCE_DIR
 
@@ -141,7 +143,7 @@ def process_behavioral(row, dry_run=False):
     return behavioral_to_beh.convert_file(full_src, full_dest, dry_run=dry_run)
 
 
-def process_edf(row, dry_run=False):
+def process_edf(row, dry_run=False, sidecar_only=False):
     """Process an edf_to_physio file."""
     src = row["source_file"]
     dest = row["bids_destination"]
@@ -150,7 +152,8 @@ def process_edf(row, dry_run=False):
 
     full_src = os.path.join(SOURCE_DIR, src)
     full_dest = os.path.join(BIDS_ROOT, dest)
-    return edf_to_physio.convert_file(full_src, full_dest, dry_run=dry_run)
+    return edf_to_physio.convert_file(full_src, full_dest, dry_run=dry_run,
+                                      sidecar_only=sidecar_only)
 
 
 def process_physio_dcm(row, dry_run=False):
@@ -192,6 +195,9 @@ def main(argv=None):
                              "matched on the destination, so other sessions are left untouched")
     parser.add_argument("--tasks", default=None,
                         help="Comma-separated conversion types to run")
+    parser.add_argument("--eye-sidecars-only", action="store_true",
+                        help="Only rewrite the eye-tracking JSON sidecars; no TSV and no "
+                             "other conversion type is touched")
     parser.add_argument("--validate", action="store_true",
                         help="Run validation against metainformation after conversion")
     parser.add_argument("--verbose", action="store_true")
@@ -202,6 +208,12 @@ def main(argv=None):
     conv_types = args.tasks.split(",") if args.tasks else None
     sessions = args.sessions.split(",") if args.sessions else None
 
+    processors = dict(PROCESSORS)
+    if args.eye_sidecars_only:
+        if conv_types not in (None, ["edf_to_physio"]):
+            parser.error("--eye-sidecars-only cannot be combined with other --tasks")
+        conv_types = ["edf_to_physio"]
+        processors["edf_to_physio"] = partial(process_edf, sidecar_only=True)
     if conv_types is None:
         conv_types = list(PROCESSORS.keys())
 
@@ -237,7 +249,7 @@ def main(argv=None):
         print(f"Converting {ct} ({len(type_rows)} files)")
         print(f"{'='*60}")
 
-        processor = PROCESSORS[ct]
+        processor = processors[ct]
         for row in type_rows:
             try:
                 ok = processor(row, dry_run=args.dry_run)
