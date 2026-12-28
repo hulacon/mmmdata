@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -249,6 +250,25 @@ def build_sidecar(edf, triggers, xpos, ypos, pupil):
     return sidecar
 
 
+@contextmanager
+def _replacing(path):
+    """Yield a temporary path beside ``path``; move it into place on success.
+
+    An existing file is replaced, never opened for writing. Files in the BIDS
+    tree can be hard-linked elsewhere (the collaborator share is a hard-link
+    tree), and writing in place would change that copy too. A failed write
+    leaves the old file as it was.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp{os.getpid()}"
+    try:
+        yield tmp
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def _write_tsv(output_tsv_gz, xpos, ypos, ps):
     """Write the three columns, missing values as n/a. Always 3 columns, no header."""
     data = np.column_stack([xpos, ypos, ps])
@@ -271,8 +291,7 @@ def _write_tsv(output_tsv_gz, xpos, ypos, ps):
                 data_str[row, col] = f"{data[row, col]:.4f}"
 
     # --- Write gzipped TSV (no header per BIDS physio spec) ---
-    os.makedirs(os.path.dirname(output_tsv_gz), exist_ok=True)
-    with gzip.open(output_tsv_gz, "wt") as f:
+    with _replacing(output_tsv_gz) as tmp, gzip.open(tmp, "wt") as f:
         for row in data_str:
             f.write("\t".join(row) + "\n")
 
@@ -377,8 +396,7 @@ def convert_file(edf_path, output_tsv_gz, dry_run=False, sidecar_only=False):
         print(f"  Wrote {n_samples} samples (scan window) -> {output_tsv_gz}")
 
     sidecar = build_sidecar(edf, triggers, xpos, ypos, ps)
-    os.makedirs(os.path.dirname(json_path), exist_ok=True)
-    with open(json_path, "w") as f:
+    with _replacing(json_path) as tmp, open(tmp, "w") as f:
         json.dump(sidecar, f, indent=4)
         f.write("\n")
     print(f"  Wrote JSON -> {json_path}")
