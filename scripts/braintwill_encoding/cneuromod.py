@@ -21,7 +21,9 @@ Register ``friends``:
              the films'; the α grid, band-weight search and solver are the rescue spaces'
              (``harness.model_spec`` with per-group sums), so an add-one read here is the films'
              read on other brains.
-  timing     video time ``t = v * TR - offset``; ``OFFSET_S`` is the register's default.
+  timing     video time ``t = v * TR - offset``; ``OFFSET_S`` is the register's default. It labels
+             the clock one TR early (see its note), so a FIR delay of ``d`` TR here reads features
+             ``d - 1`` TR before the volume.
   rows kept  ``SCORED_SEGMENTS`` segments per subject by default (the first N of the pool).
 
 Segments come from the CNeuroMod manifest (``--manifest``; role ``dev`` by default), limited
@@ -85,10 +87,15 @@ REGISTER = "friends"
 DATASET = "friends.fmriprep"
 TR = 1.49  # CNeuroMod's functional TR (every friends run)
 DEFAULT_REGIME = "reference"  # functional_space/clean_timeseries.py's default
-#: Video time 0 relative to the first saved volume's start (``--offset-s``): the video starts one
-#: TR before it. Run lengths do not pin this (the scan's end varies by more than a TR), so it was
-#: fixed on the BOLD: an onset-shift scan of an HRF-convolved loudness regressor, with an HRF-free
-#: FIR beside it.
+#: Video time 0 on the register's clock, relative to the first saved volume's start
+#: (``--offset-s``). Run lengths do not pin it (the scan's end varies by more than a TR), so it was
+#: set from the BOLD with an onset-shift scan of an HRF-convolved loudness regressor. That scan
+#: assumes a canonical HRF, and here it reads about one TR early: against the same people's
+#: responses to images with recorded onsets, the video starts with the first saved volume (0, not
+#: ``-TR``). The value is kept so scores and caches stay comparable. FIR windows are therefore
+#: labelled one TR late: delays 3-7 on this clock are true delays 2-6 TR. To line events with
+#: recorded onsets up with this register, move them one TR earlier as well, or pass
+#: ``--offset-s 0`` and shift the delays.
 OFFSET_S = -TR
 #: Segments scored per subject (the first N of the scored order): the largest count whose two-band
 #: rescue fit fits one 80 GB GPU. Grouped 5 x 5 CV needs at least 7 episodes.
