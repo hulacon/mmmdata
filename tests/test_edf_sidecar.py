@@ -127,6 +127,34 @@ def test_sidecar_only_leaves_the_tsv_alone(convert):
     assert side["CalibrationValidated"] is True
 
 
+def test_a_hard_linked_copy_is_not_changed(convert, tmp_path):
+    _, out, _ = convert(_edf([CAL]))
+    side = Path(str(out).replace(".tsv.gz", ".json"))
+    copies = {}
+    for f in (out, side):
+        copy = tmp_path / f"shared_{f.name}"
+        copy.hardlink_to(f)
+        copies[copy] = copy.read_bytes()
+    convert(_edf([CAL, VAL, SCREEN], xpos=np.zeros(1000)))
+    assert all(copy.read_bytes() == before for copy, before in copies.items())
+    assert json.loads(side.read_text())["CalibrationValidated"] is True
+    assert sorted(p.name for p in out.parent.iterdir()) == sorted([out.name, side.name])
+
+
+def test_a_failed_write_keeps_the_old_file(convert, monkeypatch):
+    _, out, before = convert(_edf([CAL]))
+
+    def broken(*args, **kw):
+        args[1].write("{")
+        raise OSError("disk full")
+    monkeypatch.setattr(edf_to_physio.json, "dump", broken)
+    with pytest.raises(OSError):
+        convert(_edf([CAL, VAL]), sidecar_only=True)
+    side = Path(str(out).replace(".tsv.gz", ".json"))
+    assert json.loads(side.read_text()) == before
+    assert len(list(out.parent.iterdir())) == 2
+
+
 def test_sidecar_only_refuses_without_a_tsv(convert):
     ok, out, side = convert(_edf([CAL]), sidecar_only=True)
     assert not ok and side is None and not out.exists()
